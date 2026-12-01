@@ -42,6 +42,13 @@ describe("Worker routes", () => {
     expect(await response.json()).toMatchObject({ error: "agent_unauthorized" });
   });
 
+  it("does not accept the administrator token as an agent credential", async () => {
+    const response = await worker.fetch(new Request("https://example.test/agent/task", {
+      headers: { authorization: "Bearer test-secret" }
+    }), env);
+    expect(response.status).toBe(401);
+  });
+
   it("rejects malformed agent credentials without touching the database", async () => {
     const response = await worker.fetch(new Request("https://example.test/agent/heartbeat", {
       method: "POST",
