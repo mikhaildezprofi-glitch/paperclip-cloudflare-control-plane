@@ -63,10 +63,10 @@ button:disabled{opacity:.5;cursor:not-allowed}.grid{display:grid;grid-template-c
 <h2>Регистрация агента</h2><form id="agentForm" class="grid">
 <div class="field"><label for="agentOrg">Организация</label><select id="agentOrg" required></select></div>
 <div class="field"><label for="agentName">Имя агента</label><input id="agentName" maxlength="120" required placeholder="Hermes"></div>
-<div class="field"><label for="agentRole">Роль</label><input id="agentRole" maxlength="60" value="coordinator"></div>
+<div class="field"><label for="agentRole">Роль</label><select id="agentRole"><option value="coordinator">Координатор</option><option value="worker">Исполнитель</option></select></div>
 <div class="field"><label for="agentProvider">Провайдер</label><select id="agentProvider"><option value="hermes">Hermes</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="external">Внешний агент</option></select></div>
 <div><button>Добавить агента</button></div></form><p id="agentMsg" class="notice" role="status"></p>
-<div id="agentTokenPanel" class="item" hidden><strong>Ключ нового агента</strong><p class="notice">Показывается только сейчас. Скопируйте и передайте только этому агенту. Повторно получить ключ нельзя.</p><input id="agentTokenOutput" type="text" readonly autocomplete="off"><p class="notice">Протокол: GET /agent/task · POST /agent/heartbeat · POST /agent/tasks/:id/complete</p></div>
+<div id="agentTokenPanel" class="item" hidden><strong>Ключ нового агента</strong><p class="notice">Показывается только сейчас. Скопируйте и передайте только этому агенту. Повторно получить ключ нельзя.</p><input id="agentTokenOutput" type="text" readonly autocomplete="off"><p class="notice">Координатор получает основные задачи и создаёт подзадачи. Исполнитель получает только подзадачи.</p><p class="notice">Протокол: GET /agent/task · POST /agent/heartbeat · POST /agent/tasks/:id/complete</p></div>
 <div id="agents" class="list"></div>
 </section>
 <section class="panel" id="tab-events" hidden><h2>Журнал событий</h2><div id="events" class="list"></div></section>
