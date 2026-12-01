@@ -191,8 +191,8 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   ]);
 
   const queued = await env.DB.prepare(
-    "SELECT id, organization_id FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 10"
-  ).all<{ id: string; organization_id: string }>();
+    "SELECT id, organization_id, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 10"
+  ).all<{ id: string; organization_id: string; task_depth: number }>();
 
   let assigned = 0;
   for (const task of queued.results ?? []) {
