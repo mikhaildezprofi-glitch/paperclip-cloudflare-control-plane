@@ -80,6 +80,69 @@ describe("Hermes coordinator protocol", () => {
     }
   });
 
+  it("retries Hermes admissions on rate limits and provider outages", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const status of [429, 500, 503]) {
+        globalThis.fetch = async () => new Response("temporarily unavailable", { status });
+        const result = await startHermesRun(
+          { baseUrl: "https://hermes.example", apiKey: "secret" },
+          { id: "task-1", title: "Test", description: "", priority: 2, attempts: 1 },
+          "stable-key"
+        );
+        expect(result).toEqual({ kind: "retry", httpStatus: status });
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not retry permanent Hermes admission authorization errors", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response("unauthorized", { status: 401 });
+    try {
+      const result = await startHermesRun(
+        { baseUrl: "https://hermes.example", apiKey: "bad-secret" },
+        { id: "task-1", title: "Test", description: "", priority: 2, attempts: 1 },
+        "stable-key"
+      );
+      expect(result).toEqual({ kind: "rejected", httpStatus: 401, reason: "hermes_run_admission_rejected" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rejects malformed run identifiers without making a network request", async () => {
+    const originalFetch = globalThis.fetch;
+    let called = false;
+    globalThis.fetch = async () => {
+      called = true;
+      return Response.json({ run_id: "run_abcdef", status: "running" });
+    };
+    try {
+      const { getHermesRun } = await import("../src/hermes");
+      const result = await getHermesRun({ baseUrl: "https://hermes.example", apiKey: "secret" }, "not-a-run-id");
+      expect(result).toEqual({ kind: "rejected", httpStatus: 0 });
+      expect(called).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("retries Hermes status polling on rate limits and server errors", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const status of [429, 502, 503]) {
+        globalThis.fetch = async () => new Response("temporary", { status });
+        const { getHermesRun } = await import("../src/hermes");
+        const result = await getHermesRun({ baseUrl: "https://hermes.example", apiKey: "secret" }, "run_abcdef");
+        expect(result).toEqual({ kind: "retry", httpStatus: status });
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("retries ambiguous Hermes admissions instead of issuing a new request identity", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => { throw new Error("network timeout"); };
