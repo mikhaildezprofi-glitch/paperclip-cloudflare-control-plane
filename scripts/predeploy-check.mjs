@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,6 +50,16 @@ if (namespaceId === baseConfig.kv_namespaces?.[0]?.id) fail("test KV must not re
 
 const migrationDir = resolve(root, databases[0].migrations_dir ?? "migrations");
 if (!existsSync(migrationDir)) fail("D1 migrations directory does not exist");
+const migrations = readdirSync(migrationDir)
+  .filter((name) => /^\\d{4}_.+\\.sql$/.test(name))
+  .sort();
+if (migrations.length === 0) fail("no numbered SQL migrations were found");
+for (let index = 0; index < migrations.length; index += 1) {
+  const expectedPrefix = String(index + 1).padStart(4, "0") + "_";
+  if (!migrations[index].startsWith(expectedPrefix)) {
+    fail("SQL migration sequence has a gap or duplicate number");
+  }
+}
 
 console.log("Pre-deploy checks passed for the isolated TEST Worker.");
 console.log("Before deploying, configure HUB_ADMIN_TOKEN with: wrangler secret put HUB_ADMIN_TOKEN --config wrangler.test.jsonc");
