@@ -94,6 +94,30 @@ describe("Worker routes", () => {
     }
   });
 
+  it("fails closed when Hermes reports an unknown enabled toolset", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/v1/capabilities")) {
+        return Response.json({ platform: "hermes-agent", model: "hermes-agent", auth: { required: true }, features: { responses_api: true } });
+      }
+      return Response.json([{ name: "future_powerful_tool", enabled: true }, { name: "memory", enabled: false }]);
+    };
+    try {
+      const configuredEnv = { ...env, HERMES_API_URL: "https://hermes.example", HERMES_API_KEY: "hermes-secret" };
+      const response = await worker.fetch(new Request("https://example.test/api/hermes/preflight", {
+        headers: { authorization: "Bearer test-secret" }
+      }), configuredEnv);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        ready: false,
+        reason: "hermes_toolsets_must_be_disabled_for_coordinator",
+        forbidden_toolsets: ["future_powerful_tool"]
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("accepts Hermes preflight only when all toolsets are disabled", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL) => {
