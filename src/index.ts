@@ -133,13 +133,15 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if ((count?.total ?? 0) >= 10) return json({ error: "subtask_limit_reached" }, 409);
 
     const id = makeId();
-    const created = await env.DB.prepare(
-      "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1 FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
-    ).bind(id, title, description, priority, parent.id, agent.id).run();
-    if ((created.meta?.changes ?? 0) !== 1) return json({ error: "subtask_limit_or_parent_state_conflict" }, 409);
-    await env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
-    ).bind(makeId(), id, "created", "Подзадача создана координатором").run();
+    const created = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1 FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
+      ).bind(id, title, description, priority, parent.id, agent.id),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана координатором' FROM tasks WHERE id = ? AND parent_task_id = ?"
+      ).bind(makeId(), id, parent.id)
+    ]);
+    if ((created[0]?.meta?.changes ?? 0) !== 1) return json({ error: "subtask_limit_or_parent_state_conflict" }, 409);
     return json({ task: { id, parent_task_id: parent.id, title, description, priority, status: "queued" } }, 201);
   }
 
