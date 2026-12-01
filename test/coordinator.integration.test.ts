@@ -417,9 +417,7 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(expiredRunId, expiredParentId, "expired-parent-run-key")
       ]);
 
-      console.log("EXPIRED_PARENT_TEST: before runCron");
       await runCron();
-      console.log("EXPIRED_PARENT_TEST: after runCron");
       const recoveredParent = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
       ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
@@ -448,6 +446,11 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued'"
       ).bind(expiredParentId).first<{ total: number }>();
       expect(expiredParentRetryEvent?.total).toBe(1);
+      // Clean up the retried root so it cannot interfere with later Cron race fixtures.
+      await env.DB.batch([
+        env.DB.prepare("UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL WHERE id = ? AND status = 'running'").bind(expiredParentId),
+        env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ?").bind(expiredCoordinatorPayload.agent.id)
+      ]);
 
       // Concurrent manual assignment must not let one agent own two active tasks.
       const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
