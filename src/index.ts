@@ -84,7 +84,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
       ).bind(agent.id),
       env.DB.prepare(
-        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running'"
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
       ).bind(agent.id)
     ]);
     return json({ alive: true, agent_id: agent.id });
@@ -96,7 +96,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
       ).bind(agent.id),
       env.DB.prepare(
-        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes') WHERE assigned_agent_id = ? AND status = 'running'"
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes') WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
       ).bind(agent.id)
     ]);
     if (agent.role === "coordinator" && env.HERMES_API_URL && env.HERMES_API_KEY) {
@@ -447,8 +447,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     const assignment = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle' AND role = ?"
-      ).bind(agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker"),
+        "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle' AND role = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
+      ).bind(agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker", task.id),
       env.DB.prepare(
         "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?))"
       ).bind(agentId, task.id, agentId, agentId, task.id),
