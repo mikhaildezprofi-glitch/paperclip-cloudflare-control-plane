@@ -976,4 +976,49 @@ describe("Paperclip D1 and Hermes integration", () => {
       globalThis.fetch = originalFetch;
     }
   }, 20000);
+
+  it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "Hermes Unavailable Regression Org"
+    });
+    expect(organizationResponse.status).toBe(201);
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+
+    const agentResponse = await api("/api/agents", "POST", {
+      organization_id: organizationId,
+      name: "Waiting Coordinator",
+      role: "coordinator",
+      provider: "hermes"
+    });
+    expect(agentResponse.status).toBe(201);
+    const agentPayload = await agentResponse.json() as { agent: { id: string } };
+
+    const taskResponse = await api("/api/tasks", "POST", {
+      organization_id: organizationId,
+      title: "Wait for Hermes",
+      description: "Must not consume an attempt without a ready coordinator",
+      priority: 1
+    });
+    expect(taskResponse.status).toBe(201);
+    const taskPayload = await taskResponse.json() as { task: { id: string } };
+
+    const noHermesEnv = {
+      ...env,
+      HERMES_API_URL: undefined,
+      HERMES_API_KEY: undefined
+    };
+    const context = createExecutionContext();
+    await worker.scheduled({} as ScheduledController, noHermesEnv, context);
+    await waitOnExecutionContext(context);
+
+    const task = await env.DB.prepare(
+      "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(taskPayload.task.id).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+    const agent = await env.DB.prepare(
+      "SELECT status FROM agents WHERE id = ?"
+    ).bind(agentPayload.agent.id).first<{ status: string }>();
+    expect(task).toMatchObject({ status: "queued", attempts: 0, assigned_agent_id: null });
+    expect(agent?.status).toBe("idle");
+  });
 });
