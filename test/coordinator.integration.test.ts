@@ -740,6 +740,27 @@ describe("Paperclip D1 and Hermes integration", () => {
         globalThis.fetch = staleFetchOriginal;
       }
 
+      // An administrator must be able to cancel a task before it is assigned.
+      const queuedCancelOrgResponse = await api("/api/organizations", "POST", { name: "Queued Cancellation Org" });
+      const queuedCancelOrgPayload = await queuedCancelOrgResponse.json() as { organization: { id: string } };
+      const queuedCancelTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: queuedCancelOrgPayload.organization.id,
+        title: "Cancel before assignment",
+        description: "Queued task cancellation regression",
+        priority: 2
+      });
+      const queuedCancelTaskPayload = await queuedCancelTaskResponse.json() as { task: { id: string } };
+      const queuedCancelResult = await api("/api/tasks/" + queuedCancelTaskPayload.task.id + "/finish", "POST", { status: "cancelled" });
+      expect(queuedCancelResult.status).toBe(200);
+      const queuedCancelledTask = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(queuedCancelTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(queuedCancelledTask).toMatchObject({ status: "cancelled", assigned_agent_id: null });
+      const queuedCancelEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'cancelled'"
+      ).bind(queuedCancelTaskPayload.task.id).first<{ total: number }>();
+      expect(queuedCancelEvent?.total).toBe(1);
+
       // Unserviceable queued roots must not occupy the dispatch window ahead of an executable child task.
       const starvationOrgResponse = await api("/api/organizations", "POST", { name: "Queue Starvation Regression Org" });
       const starvationOrgPayload = await starvationOrgResponse.json() as { organization: { id: string } };
