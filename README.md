@@ -63,6 +63,8 @@ pnpm dev
 
 ## Cloudflare и тестовое развёртывание
 
+Подробная инструкция по созданию отдельных тестовых D1/KV, установке секрета и проверке: [docs/cloudflare-test-setup.md](docs/cloudflare-test-setup.md).
+
 - `wrangler.jsonc` используется для локальной разработки.
 - `wrangler.test.jsonc` — отдельная конфигурация тестового Worker с именем `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings и собственными placeholder ID.
 - Команда `pnpm deploy` разворачивает только тестовую конфигурацию. Перед Wrangler запускается preflight: он отклоняет placeholders, совпадение ID с базовой конфигурацией, неверное имя Worker, отсутствие assets, пропуски в нумерации SQL-миграций и отключённую маршрутизацию Worker-first. CI отдельно проверяет, что preflight блокирует обе опасные конфигурации.
