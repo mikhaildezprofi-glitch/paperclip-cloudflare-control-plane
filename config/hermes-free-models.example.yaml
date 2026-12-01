@@ -1,17 +1,21 @@
 # Copy to ~/.hermes/config.yaml on the Hermes host.
 # Keep API keys in ~/.hermes/.env, never in this file or Git.
 model:
-  default: gemini-2.5-flash
+  default: gemini-3.7-flash
   provider: gemini
   base_url: https://generativelanguage.googleapis.com/v1beta
+
+# Named provider keeps the Groq endpoint and its key reference together.
+providers:
+  groq:
+    api: https://api.groq.com/openai/v1
+    key_env: GROQ_API_KEY
 
 # Hermes tries this provider only when the primary provider fails.
 # This is a custom OpenAI-compatible Groq endpoint, not a paid aggregator.
 fallback_providers:
-  - provider: custom
+  - provider: custom:groq
     model: openai/gpt-oss-20b
-    base_url: https://api.groq.com/openai/v1
-    key_env: GROQ_API_KEY
 
 # Hermes Bridge preflight allows memory only; disable all other toolsets.
 agent:
