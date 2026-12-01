@@ -110,6 +110,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
   if (request.method === "POST" && url.pathname === "/agent/tasks") {
     if (agent.role !== "coordinator") return json({ error: "coordinator_role_required" }, 403);
+    if (env.HERMES_API_URL && env.HERMES_API_KEY) return json({ error: "coordinator_managed_by_hermes" }, 409);
     const body = await readJson(request);
     const parentId = typeof body?.parent_task_id === "string" ? body.parent_task_id.trim() : "";
     const title = typeof body?.title === "string" ? body.title.trim() : "";
@@ -144,6 +145,9 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
   const childrenMatch = url.pathname.match(/^\/agent\/tasks\/([0-9a-f-]{36})\/children$/i);
   if (request.method === "GET" && childrenMatch) {
+    if (agent.role === "coordinator" && env.HERMES_API_URL && env.HERMES_API_KEY) {
+      return json({ error: "coordinator_managed_by_hermes" }, 409);
+    }
     const parent = await env.DB.prepare(
       "SELECT id FROM tasks WHERE id = ? AND assigned_agent_id = ?"
     ).bind(childrenMatch[1], agent.id).first<{ id: string }>();
@@ -156,6 +160,9 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
   const completeMatch = url.pathname.match(/^\/agent\/tasks\/([0-9a-f-]{36})\/complete$/i);
   if (request.method === "POST" && completeMatch) {
+    if (agent.role === "coordinator" && env.HERMES_API_URL && env.HERMES_API_KEY) {
+      return json({ error: "coordinator_managed_by_hermes" }, 409);
+    }
     const body = await readJson(request);
     const outcome = body?.status;
     const summary = typeof body?.summary === "string" ? body.summary.trim().slice(0, 5000) : "";
@@ -193,6 +200,9 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
 async function dispatchQueuedTasks(env: Env): Promise<number> {
   await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_lease_expired', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND status IN ('submitting', 'running')"
+    ),
     env.DB.prepare(
       "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))"
     ),
@@ -558,6 +568,20 @@ async function finishCoordinatorRun(
   ]);
 }
 
+async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
+    ).bind(task.id, task.attempts),
+    env.DB.prepare(
+      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
+    ).bind(task.assigned_agent_id),
+    env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', 'Достигнут дневной лимит Hermes: 20 запусков UTC')"
+    ).bind(makeId(), task.id)
+  ]);
+}
+
 async function processHermesCoordinator(env: Env): Promise<boolean> {
   if (!env.HERMES_API_URL || !env.HERMES_API_KEY) return false;
 
@@ -598,7 +622,10 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       const daily = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
       ).first<{ total: number }>();
-      if ((daily?.total ?? 0) >= 20) return false;
+      if ((daily?.total ?? 0) >= 20) {
+        await stopCoordinatorForDailyLimit(env, task);
+        return true;
+      }
 
       const id = makeId();
       const requestKey = await makeHermesIdempotencyKey(task.id, task.attempts, phase);
