@@ -541,6 +541,75 @@ describe("Paperclip D1 and Hermes integration", () => {
         env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ?").bind(expiredCoordinatorPayload.agent.id)
       ]);
 
+      // Repeated lease expiry must increment attempts only on successful redispatch.
+      // Two overlapping Cron runs must not consume two attempts or duplicate retry events.
+      const retryOrgResponse = await api("/api/organizations", "POST", { name: "Lease Retry Exhaustion Org" });
+      const retryOrgPayload = await retryOrgResponse.json() as { organization: { id: string } };
+      const retryWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: retryOrgPayload.organization.id,
+        name: "Lease Retry Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const retryWorkerPayload = await retryWorkerResponse.json() as { agent: { id: string } };
+      const retryParentId = crypto.randomUUID();
+      const retryTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Retry fixture parent', '', 3, 'succeeded', 0)"
+        ).bind(retryParentId, retryOrgPayload.organization.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(retryWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Retry exhaustion task', '', 2, 'running', ?, ?, 1, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(retryTaskId, retryOrgPayload.organization.id, retryWorkerPayload.agent.id, retryParentId)
+      ]);
+
+      await runCron();
+      let retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "running",
+        attempts: 2,
+        assigned_agent_id: retryWorkerPayload.agent.id
+      });
+
+      await env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'running'"
+      ).bind(retryTaskId).run();
+      await Promise.all([runCron(), runCron()]);
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "running",
+        attempts: 3,
+        assigned_agent_id: retryWorkerPayload.agent.id
+      });
+
+      await env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'running'"
+      ).bind(retryTaskId).run();
+      await runCron();
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, lease_expires_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; lease_expires_at: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "failed",
+        attempts: 3,
+        lease_expires_at: null
+      });
+      const retryEventCounts = await env.DB.prepare(
+        "SELECT SUM(CASE WHEN event_type = 'requeued' THEN 1 ELSE 0 END) AS requeued, SUM(CASE WHEN event_type = 'failed' THEN 1 ELSE 0 END) AS failed FROM task_events WHERE task_id = ?"
+      ).bind(retryTaskId).first<{ requeued: number; failed: number }>();
+      expect(retryEventCounts).toMatchObject({ requeued: 2, failed: 1 });
+      const retryWorkerState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(retryWorkerPayload.agent.id).first<{ status: string }>();
+      expect(retryWorkerState?.status).toBe("idle");
+
       // Concurrent manual assignment must not let one agent own two active tasks.
       const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
       const raceOrgPayload = await raceOrgResponse.json() as { organization: { id: string } };
