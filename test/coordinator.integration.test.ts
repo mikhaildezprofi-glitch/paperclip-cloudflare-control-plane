@@ -215,7 +215,59 @@ describe("Paperclip D1 and Hermes integration", () => {
       const rejectedRun = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
       ).bind(limitedTaskId).first<{ total: number }>();
+
       expect(rejectedRun?.total).toBe(0);
+
+      // Verify expired worker leases are retried, while exhausted attempts fail closed.
+      const secondWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Lease Recovery Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const secondWorkerPayload = await secondWorkerResponse.json() as { agent: { id: string } };
+      const retryParentId = crypto.randomUUID();
+      const exhaustedParentId = crypto.randomUUID();
+      const retryChildId = crypto.randomUUID();
+      const exhaustedChildId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, 'Retry parent', '', 3, 'succeeded')"
+        ).bind(retryParentId, organizationId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, 'Exhausted parent', '', 3, 'succeeded')"
+        ).bind(exhaustedParentId, organizationId),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(workerPayload.agent.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(secondWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired retry task', '', 2, 'running', ?, ?, 1, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(retryChildId, organizationId, workerPayload.agent.id, retryParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired exhausted task', '', 2, 'running', ?, ?, 1, 3, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(exhaustedChildId, organizationId, secondWorkerPayload.agent.id, exhaustedParentId)
+      ]);
+
+      await runCron();
+      const retriedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string; attempts: number }>();
+      expect(retriedChild).toMatchObject({
+        status: "running",
+        assigned_agent_id: workerPayload.agent.id,
+        attempts: 2
+      });
+      const exhaustedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(exhaustedChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+      expect(exhaustedChild).toMatchObject({ status: "failed", assigned_agent_id: secondWorkerPayload.agent.id, attempts: 3 });
+      const releasedWorker = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
+      expect(releasedWorker?.status).toBe("idle");
     } finally {
       globalThis.fetch = originalFetch;
     }
