@@ -29,7 +29,7 @@
 | Production branch | feature/cloudflare-control-plane-foundation |
 | Root directory | корень репозитория (/) |
 | Build command | оставить пустым |
-| Deploy command | pnpm deploy |
+| Deploy command | pnpm run deploy |
 | Preview builds | отключить |
 
 **Критически важно:** production branch в Workers Builds здесь означает только ветку, которую Cloudflare Builds автоматически разворачивает для этого отдельного тестового Worker. Это не GitHub main и не production-среда других проектов. Не подключайте к этому Worker ветку main.
@@ -40,7 +40,7 @@ Workers Builds автоматически создаёт свой токен р�
 
 ## 3. Что делает команда deploy
 
-Скрипт **pnpm deploy** выполняет строго такую последовательность:
+Скрипт **pnpm run deploy** выполняет строго такую последовательность:
 
 1. Проверяет конфигурацию через **scripts/predeploy-check.mjs**.
 2. Применяет SQL migrations только к D1 binding **DB** из **wrangler.test.jsonc**.
