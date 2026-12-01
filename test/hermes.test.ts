@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCoordinatorRunRequest,
+  startHermesRun,
   makeHermesIdempotencyKey,
   parseCoordinatorPlan,
   parseHermesRunStart,
@@ -49,6 +50,46 @@ describe("Hermes coordinator protocol", () => {
       title: "x", description: "", priority: 1
     })) }))).toBeNull();
     expect(parseCoordinatorPlan(JSON.stringify({ subtasks: [{ title: "", description: "", priority: 1 }] }))).toBeNull();
+  });
+
+  it("submits a run with bearer auth and a deterministic idempotency key", async () => {
+    const originalFetch = globalThis.fetch;
+    let captured: { url: string; init?: RequestInit } | undefined;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      captured = { url: String(input), init };
+      return new Response(JSON.stringify({ run_id: "run_abcdef", status: "started" }), {
+        status: 202,
+        headers: { "idempotency-replayed": "true" }
+      });
+    };
+    try {
+      const result = await startHermesRun(
+        { baseUrl: "https://hermes.example", apiKey: "secret" },
+        { id: "task-1", title: "Test", description: "", priority: 2, attempts: 1 },
+        "paperclip-key"
+      );
+      expect(result).toMatchObject({ kind: "accepted", replayed: true });
+      expect(captured?.url).toBe("https://hermes.example/v1/runs");
+      expect(new Headers(captured?.init?.headers).get("authorization")).toBe("Bearer secret");
+      expect(new Headers(captured?.init?.headers).get("idempotency-key")).toBe("paperclip-key");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("retries ambiguous Hermes admissions instead of issuing a new request identity", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw new Error("network timeout"); };
+    try {
+      const result = await startHermesRun(
+        { baseUrl: "https://hermes.example", apiKey: "secret" },
+        { id: "task-1", title: "Test", description: "", priority: 2, attempts: 1 },
+        "same-key-on-retry"
+      );
+      expect(result).toMatchObject({ kind: "retry", httpStatus: 0 });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("derives deterministic, phase-specific idempotency keys", async () => {
