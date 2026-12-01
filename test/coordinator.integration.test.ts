@@ -153,6 +153,19 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(taskId).first<{ id: string; status: string; assigned_agent_id: string }>();
       expect(child).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id });
 
+      // The coordinator stays working while its child is active; rejected parent
+      // completion must not release it or modify the running child.
+      const prematureParentFinish = await api("/api/tasks/" + taskId + "/finish", "POST", { status: "succeeded" });
+      expect(prematureParentFinish.status).toBe(409);
+      const pendingTreeAgents = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id IN (?, ?)"
+      ).bind(coordinatorPayload.agent.id, workerPayload.agent.id).all<{ status: string }>();
+      expect(pendingTreeAgents.results?.every(item => item.status === "working")).toBe(true);
+      const pendingChildState = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(child?.id).first<{ status: string }>();
+      expect(pendingChildState?.status).toBe("running");
+
       const workerTaskResponse = await worker.fetch(new Request("https://paperclip.test/agent/task", {
         headers: { authorization: "Bearer " + workerPayload.agent_token }
       }), env);
@@ -168,6 +181,14 @@ describe("Paperclip D1 and Hermes integration", () => {
         body: JSON.stringify({ status: "succeeded", summary: "Проверка завершена успешно" })
       }), env);
       expect(completeResponse.status).toBe(200);
+      const releasedWorkerAfterCompletion = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(workerPayload.agent.id).first<{ status: string }>();
+      expect(releasedWorkerAfterCompletion?.status).toBe("idle");
+      const coordinatorDuringSummary = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(coordinatorPayload.agent.id).first<{ status: string }>();
+      expect(coordinatorDuringSummary?.status).toBe("working");
 
       // Summary admission is also retried with a stable idempotency key after a simulated outage.
       await runCron();
@@ -183,6 +204,10 @@ describe("Paperclip D1 and Hermes integration", () => {
       root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
         .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
       expect(root?.status).toBe("succeeded");
+      const coordinatorAfterRootSuccess = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(coordinatorPayload.agent.id).first<{ status: string }>();
+      expect(coordinatorAfterRootSuccess?.status).toBe("idle");
       const finalEvent = await env.DB.prepare(
         "SELECT message FROM task_events WHERE task_id = ? AND event_type = 'succeeded' ORDER BY created_at DESC LIMIT 1"
       ).bind(taskId).first<{ message: string }>();
