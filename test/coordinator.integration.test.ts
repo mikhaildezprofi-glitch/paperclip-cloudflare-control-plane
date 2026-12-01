@@ -496,6 +496,57 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(completionRaceAgentPayload.agent.id).first<{ status: string }>();
       expect(completionRaceAgentState?.status).toBe("idle");
 
+      // Administrator cancellation racing with worker completion must have one terminal winner.
+      const cancelRaceOrgResponse = await api("/api/organizations", "POST", { name: "Cancellation Completion Race Org" });
+      const cancelRaceOrgPayload = await cancelRaceOrgResponse.json() as { organization: { id: string } };
+      const cancelRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: cancelRaceOrgPayload.organization.id,
+        name: "Cancellation Race Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const cancelRaceAgentPayload = await cancelRaceAgentResponse.json() as { agent: { id: string }; agent_token: string };
+      const cancelRaceParentId = crypto.randomUUID();
+      const cancelRaceTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Cancellation race parent', '', 3, 'succeeded', 0)"
+        ).bind(cancelRaceParentId, cancelRaceOrgPayload.organization.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Concurrent cancellation task', '', 2, 'queued', ?, 1)"
+        ).bind(cancelRaceTaskId, cancelRaceOrgPayload.organization.id, cancelRaceParentId)
+      ]);
+      const cancelRaceAssignment = await api("/api/tasks/" + cancelRaceTaskId + "/assign", "POST", {
+        agent_id: cancelRaceAgentPayload.agent.id
+      });
+      expect(cancelRaceAssignment.status).toBe(200);
+      const [adminCancelRaceResponse, workerCompleteRaceResponse] = await Promise.all([
+        api("/api/tasks/" + cancelRaceTaskId + "/finish", "POST", { status: "cancelled" }),
+        worker.fetch(new Request("https://paperclip.test/agent/tasks/" + cancelRaceTaskId + "/complete", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + cancelRaceAgentPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Completion raced with cancellation" })
+        }), env)
+      ]);
+      const cancellationRaceStatuses = [adminCancelRaceResponse.status, workerCompleteRaceResponse.status];
+      expect(cancellationRaceStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(cancellationRaceStatuses.every(status => [200, 404, 409].includes(status))).toBe(true);
+      const cancellationRaceTaskState = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(cancelRaceTaskId).first<{ status: string }>();
+      expect(["succeeded", "cancelled"]).toContain(cancellationRaceTaskState?.status);
+      const cancellationRaceTerminalEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(cancelRaceTaskId).first<{ total: number }>();
+      expect(cancellationRaceTerminalEvents?.total).toBe(1);
+      const cancellationRaceAgentState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(cancelRaceAgentPayload.agent.id).first<{ status: string }>();
+      expect(cancellationRaceAgentState?.status).toBe("idle");
+
       // Expired coordinator lease cancels its task tree, releases workers, and retries the parent.
       const expiredParentOrgResponse = await api("/api/organizations", "POST", { name: "Expired Coordinator Recovery Org" });
       const expiredParentOrgPayload = await expiredParentOrgResponse.json() as { organization: { id: string } };
