@@ -61,9 +61,15 @@ pnpm dev
 
 `pnpm run check` запускает TypeScript и Vitest в локальном Cloudflare Workers runtime. D1 создаётся изолированно для тестов, все SQL-миграции применяются автоматически, Hermes API полностью имитируется локальным mock. Сценарии проверяют полный цикл координатора, повтор запросов с тем же idempotency key, ограничение в 20 запусков за UTC-день, восстановление просроченных lease, fencing при запоздавшем ответе Hermes, атомарные операции и отказ слишком больших JSON-запросов. Тесты не используют реальные API-ключи, Cloudflare production-ресурсы или платные запросы.
 
-## Cloudflare
+## Cloudflare и тестовое развёртывание
 
-`wrangler.jsonc` описывает D1, KV и статические assets. Идентификаторы D1/KV пока являются placeholders. Не запускайте deploy или миграции, пока не будут созданы и проверены отдельные ресурсы.
+- `wrangler.jsonc` используется для локальной разработки.
+- `wrangler.test.jsonc` — отдельная конфигурация тестового Worker с именем `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings и собственными placeholder ID.
+- Команда `pnpm deploy` разворачивает только тестовую конфигурацию. Перед Wrangler запускается preflight: он отклоняет placeholders, совпадение ID с базовой конфигурацией, неверное имя Worker, отсутствие assets и отключённую маршрутизацию Worker-first.
+- Для тестового окружения сначала вручную создаются отдельные D1 и KV. Их ID вносятся только в `wrangler.test.jsonc`. Ресурсы базовой/production конфигурации использовать запрещено.
+- Перед первым deploy отдельно задаётся секрет: `wrangler secret put HUB_ADMIN_TOKEN --config wrangler.test.jsonc`. Не помещайте его в vars, JSON-файлы или Git.
+- Миграции применяются к тестовой базе отдельной командой: `wrangler d1 migrations apply paperclip-control-plane-test --remote --config wrangler.test.jsonc`. Проверить список применённых миграций: `wrangler d1 migrations list paperclip-control-plane-test --remote --config wrangler.test.jsonc`.
+- Никакие ресурсы не создаются автоматически. Пока ID остаются placeholders, deploy намеренно блокируется.
 
 ## Бесплатные лимиты и безопасность
 
