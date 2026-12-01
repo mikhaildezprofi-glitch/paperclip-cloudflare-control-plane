@@ -4,6 +4,8 @@ export interface Env {
   ASSETS: Fetcher;
   HUB_ADMIN_TOKEN: string;
   APP_ENV?: string;
+  HERMES_API_URL?: string;
+  HERMES_API_KEY?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -224,8 +226,87 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   return assigned;
 }
 
+const HERMES_FORBIDDEN_TOOLSETS = new Set([
+  "terminal", "file", "browser", "code_execution", "computer_use",
+  "coding", "debugging", "delegation", "cronjob", "discord",
+  "discord_admin", "desktop_ui", "project", "catalog", "kanban",
+  "connections", "image_gen", "video_gen", "video", "tts", "web",
+  "search", "x_search", "vision"
+]);
+
+async function checkHermesSafety(env: Env): Promise<Response> {
+  if (!env.HERMES_API_URL || !env.HERMES_API_KEY) {
+    return json({ ready: false, configured: false, reason: "hermes_credentials_missing" }, 503);
+  }
+
+  let base: URL;
+  try {
+    base = new URL(env.HERMES_API_URL);
+  } catch {
+    return json({ ready: false, configured: true, reason: "invalid_hermes_api_url" }, 503);
+  }
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+    return json({ ready: false, configured: true, reason: "hermes_api_url_must_be_https_without_credentials_or_query" }, 503);
+  }
+
+  const endpoint = (path: string) => new URL(base.pathname.replace(/\/$/, "") + path, base.origin).toString();
+  const headers = { authorization: "Bearer " + env.HERMES_API_KEY, accept: "application/json" };
+  try {
+    const [capabilitiesResponse, toolsetsResponse] = await Promise.all([
+      fetch(endpoint("/v1/capabilities"), { headers, signal: AbortSignal.timeout(10000) }),
+      fetch(endpoint("/v1/toolsets"), { headers, signal: AbortSignal.timeout(10000) })
+    ]);
+    if (!capabilitiesResponse.ok || !toolsetsResponse.ok) {
+      return json({ ready: false, configured: true, reason: "hermes_api_unavailable", capabilities_status: capabilitiesResponse.status, toolsets_status: toolsetsResponse.status }, 503);
+    }
+
+    const capabilities: unknown = await capabilitiesResponse.json();
+    const toolsetsPayload: unknown = await toolsetsResponse.json();
+    const toolsets = Array.isArray(toolsetsPayload)
+      ? toolsetsPayload
+      : toolsetsPayload !== null && typeof toolsetsPayload === "object" && Array.isArray((toolsetsPayload as JsonRecord).toolsets)
+        ? (toolsetsPayload as { toolsets: unknown[] }).toolsets
+        : null;
+
+    if (!capabilities || typeof capabilities !== "object" ||
+        (capabilities as JsonRecord).platform !== "hermes-agent" ||
+        !toolsets || !toolsets.every(item => item !== null && typeof item === "object" &&
+          typeof (item as JsonRecord).name === "string" && typeof (item as JsonRecord).enabled === "boolean")) {
+      return json({ ready: false, configured: true, reason: "hermes_preflight_schema_unrecognized" }, 503);
+    }
+
+    const enabled = toolsets
+      .filter(item => (item as JsonRecord).enabled === true)
+      .map(item => String((item as JsonRecord).name));
+    const forbiddenEnabled = enabled.filter(name => HERMES_FORBIDDEN_TOOLSETS.has(name));
+    if (enabled.length > 0) {
+      return json({
+        ready: false,
+        configured: true,
+        reason: "hermes_toolsets_must_be_disabled_for_coordinator",
+        enabled_toolsets: enabled,
+        forbidden_toolsets: forbiddenEnabled
+      }, 409);
+    }
+
+    return json({
+      ready: true,
+      configured: true,
+      platform: "hermes-agent",
+      model: typeof (capabilities as JsonRecord).model === "string" ? (capabilities as JsonRecord).model : null,
+      enabled_toolsets: []
+    });
+  } catch {
+    return json({ ready: false, configured: true, reason: "hermes_preflight_request_failed" }, 503);
+  }
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+
+  if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
+    return checkHermesSafety(env);
+  }
 
   if (request.method === "GET" && url.pathname === "/api/organizations") {
     const result = await env.DB.prepare(
