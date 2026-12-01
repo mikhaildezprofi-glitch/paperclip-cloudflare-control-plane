@@ -69,7 +69,7 @@ pnpm dev
 - `wrangler.test.jsonc` — отдельная конфигурация тестового Worker с именем `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings и собственными placeholder ID.
 - Команда `pnpm deploy` разворачивает только тестовую конфигурацию. Перед Wrangler запускается preflight: он отклоняет placeholders, совпадение ID с базовой конфигурацией, неверное имя Worker, отсутствие assets, пропуски в нумерации SQL-миграций и отключённую маршрутизацию Worker-first. CI отдельно проверяет, что preflight блокирует обе опасные конфигурации.
 - Для тестового окружения сначала вручную создаются отдельные D1 и KV. Их ID вносятся только в `wrangler.test.jsonc`. Ресурсы базовой/production конфигурации использовать запрещено.
-- Перед первым deploy отдельно задаётся секрет: `wrangler secret put HUB_ADMIN_TOKEN --config wrangler.test.jsonc`. Не помещайте его в vars, JSON-файлы или Git.
+- После первого deploy тестового Worker задайте секрет командой `wrangler secret put HUB_ADMIN_TOKEN --config wrangler.test.jsonc` либо через Cloudflare Dashboard → Worker → Settings → Variables and Secrets. До установки секрета `/api/*` остаётся закрытым и возвращает 401. Не помещайте токен в vars, JSON-файлы или Git.
 - Миграции применяются к тестовой базе отдельной командой: `wrangler d1 migrations apply paperclip-control-plane-test --remote --config wrangler.test.jsonc`. Проверить список применённых миграций: `wrangler d1 migrations list paperclip-control-plane-test --remote --config wrangler.test.jsonc`.
 - Никакие ресурсы не создаются автоматически. Пока ID остаются placeholders, deploy намеренно блокируется.
 
