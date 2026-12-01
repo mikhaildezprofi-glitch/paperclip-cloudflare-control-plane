@@ -65,18 +65,28 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   if (!agent) return json({ error: "agent_unauthorized" }, 401);
 
   if (request.method === "POST" && url.pathname === "/agent/heartbeat") {
-    await env.DB.prepare(
-      "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
-    ).bind(agent.id).run();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+      ).bind(agent.id),
+      env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running'"
+      ).bind(agent.id)
+    ]);
     return json({ alive: true, agent_id: agent.id });
   }
 
   if (request.method === "GET" && url.pathname === "/agent/task") {
-    await env.DB.prepare(
-      "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
-    ).bind(agent.id).run();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+      ).bind(agent.id),
+      env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes') WHERE assigned_agent_id = ? AND status = 'running'"
+      ).bind(agent.id)
+    ]);
     const task = await env.DB.prepare(
-      "SELECT id, title, description, priority, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' ORDER BY updated_at ASC LIMIT 1"
+      "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' ORDER BY updated_at ASC LIMIT 1"
     ).bind(agent.id).first();
     return json({ task: task ?? null });
   }
@@ -95,7 +105,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
 
     const completion = await env.DB.prepare(
-      "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
     ).bind(outcome, task.id, agent.id).run();
     if ((completion.meta?.changes ?? 0) !== 1) return json({ error: "task_completion_conflict" }, 409);
 
@@ -114,6 +124,18 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 }
 
 async function dispatchQueuedTasks(env: Env): Promise<number> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts < max_attempts"
+    ),
+    env.DB.prepare(
+      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts"
+    ),
+    env.DB.prepare(
+      "UPDATE agents SET status = 'idle' WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
+    )
+  ]);
+
   const queued = await env.DB.prepare(
     "SELECT id, organization_id FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 10"
   ).all<{ id: string; organization_id: string }>();
@@ -131,7 +153,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
     if ((claim.meta?.changes ?? 0) !== 1) continue;
 
     const update = await env.DB.prepare(
-      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
     ).bind(agent.id, task.id).run();
     if ((update.meta?.changes ?? 0) !== 1) {
       await env.DB.prepare(
