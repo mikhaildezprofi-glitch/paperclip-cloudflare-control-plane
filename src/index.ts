@@ -279,7 +279,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
 
     const update = await env.DB.prepare(
-      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
     ).bind(agentId, task.id).run();
     if ((update.meta?.changes ?? 0) !== 1) {
       await env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'").bind(agentId).run();
