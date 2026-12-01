@@ -99,7 +99,7 @@ describe("Worker routes", () => {
     globalThis.fetch = async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent", auth: { required: true }, features: { responses_api: true } });
-      return Response.json([{ name: "terminal", enabled: false }, { name: "memory", enabled: false }]);
+      return Response.json([{ name: "terminal", enabled: false }, { name: "memory", enabled: true }]);
     };
     try {
       const configuredEnv = { ...env, HERMES_API_URL: "https://hermes.example", HERMES_API_KEY: "hermes-secret" };
@@ -107,7 +107,7 @@ describe("Worker routes", () => {
         headers: { authorization: "Bearer test-secret" }
       }), configuredEnv);
       expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ ready: true, enabled_toolsets: [] });
+      expect(await response.json()).toMatchObject({ ready: true, enabled_toolsets: ["memory"] });
     } finally {
       globalThis.fetch = originalFetch;
     }
