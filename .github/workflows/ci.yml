@@ -19,4 +19,12 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.24.0 --activate
       - run: pnpm install --no-frozen-lockfile
+      - name: Verify deploy guard rejects placeholder resources
+        run: |
+          output="$(node scripts/predeploy-check.mjs wrangler.test.jsonc 2>&1 || true)"
+          echo "$output"
+          echo "$output" | grep -q "test D1 database_id is missing or still a placeholder"
+          base_output="$(node scripts/predeploy-check.mjs wrangler.jsonc 2>&1 || true)"
+          echo "$base_output"
+          echo "$base_output" | grep -q "only a Worker whose name ends with '-test' may be deployed"
       - run: pnpm run check
