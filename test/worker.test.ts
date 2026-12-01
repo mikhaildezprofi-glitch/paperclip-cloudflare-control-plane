@@ -36,6 +36,20 @@ describe("Worker routes", () => {
     expect(response.status).toBe(401);
   });
 
+  it("protects the agent protocol with a separate agent credential", async () => {
+    const response = await worker.fetch(new Request("https://example.test/agent/task"), env);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "agent_unauthorized" });
+  });
+
+  it("rejects malformed agent credentials without touching the database", async () => {
+    const response = await worker.fetch(new Request("https://example.test/agent/heartbeat", {
+      method: "POST",
+      headers: { authorization: "Bearer not-a-valid-agent-token" }
+    }), env);
+    expect(response.status).toBe(401);
+  });
+
   it("serves the static dashboard outside API routes", async () => {
     const response = await worker.fetch(new Request("https://example.test/"), env);
     expect(await response.text()).toBe("dashboard");
