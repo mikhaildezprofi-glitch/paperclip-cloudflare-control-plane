@@ -379,6 +379,52 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
       expect(cancellationEvents?.total).toBe(3);
 
+      // Concurrent terminal completion requests must create only one terminal event.
+      const completionRaceOrgResponse = await api("/api/organizations", "POST", { name: "Completion Race Org" });
+      const completionRaceOrgPayload = await completionRaceOrgResponse.json() as { organization: { id: string } };
+      const completionRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: completionRaceOrgPayload.organization.id,
+        name: "Completion Race Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const completionRaceAgentPayload = await completionRaceAgentResponse.json() as { agent: { id: string }; agent_token: string };
+      const completionRaceParentId = crypto.randomUUID();
+      const completionRaceTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Completed fixture parent', '', 3, 'succeeded', 0)"
+        ).bind(completionRaceParentId, completionRaceOrgPayload.organization.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Concurrent completion task', '', 2, 'queued', ?, 1)"
+        ).bind(completionRaceTaskId, completionRaceOrgPayload.organization.id, completionRaceParentId)
+      ]);
+      const completionRaceAssignment = await api("/api/tasks/" + completionRaceTaskId + "/assign", "POST", {
+        agent_id: completionRaceAgentPayload.agent.id
+      });
+      expect(completionRaceAssignment.status).toBe(200);
+      const completionRequests = await Promise.all([1, 2].map(() => worker.fetch(
+        new Request("https://paperclip.test/agent/tasks/" + completionRaceTaskId + "/complete", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + completionRaceAgentPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Concurrent completion" })
+        }), env
+      )));
+      const completionStatuses = completionRequests.map(response => response.status);
+      expect(completionStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(completionStatuses.every(status => [200, 404, 409].includes(status))).toBe(true);
+      const terminalEventCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(completionRaceTaskId).first<{ total: number }>();
+      expect(terminalEventCount?.total).toBe(1);
+      const completionRaceAgentState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(completionRaceAgentPayload.agent.id).first<{ status: string }>();
+      expect(completionRaceAgentState?.status).toBe("idle");
+
       // Expired coordinator lease cancels its task tree, releases workers, and retries the parent.
       const expiredParentOrgResponse = await api("/api/organizations", "POST", { name: "Expired Coordinator Recovery Org" });
       const expiredParentOrgPayload = await expiredParentOrgResponse.json() as { organization: { id: string } };
