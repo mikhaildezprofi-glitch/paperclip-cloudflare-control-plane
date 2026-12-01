@@ -761,7 +761,12 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
-      await processHermesCoordinator(env);
+      try {
+        await processHermesCoordinator(env);
+      } catch {
+        // A failed coordinator tick must not prevent queue recovery and dispatch.
+        // Its run lease expires and can be reclaimed by a later Cron invocation.
+      }
       await dispatchQueuedTasks(env);
     })());
   },
