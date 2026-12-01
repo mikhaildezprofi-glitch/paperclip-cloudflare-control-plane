@@ -1,3 +1,15 @@
+import {
+  buildCoordinatorRunRequest,
+  buildCoordinatorSummaryRequest,
+  getHermesRun,
+  makeHermesIdempotencyKey,
+  parseCoordinatorPlan,
+  parseCoordinatorSummary,
+  startHermesRequest,
+  type CoordinatorChildResult,
+  type CoordinatorTaskInput
+} from "./hermes";
+
 export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
@@ -87,6 +99,9 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes') WHERE assigned_agent_id = ? AND status = 'running'"
       ).bind(agent.id)
     ]);
+    if (agent.role === "coordinator" && env.HERMES_API_URL && env.HERMES_API_KEY) {
+      return json({ task: null, coordinator_managed_by: "hermes" });
+    }
     const task = await env.DB.prepare(
       "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' ORDER BY updated_at ASC LIMIT 1"
     ).bind(agent.id).first();
@@ -479,9 +494,232 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   return json({ error: "not_found" }, 404);
 }
 
+
+interface CoordinatorRunRow {
+  id: string;
+  task_id: string;
+  task_attempt: number;
+  phase: "plan" | "summary";
+  request_key: string;
+  hermes_run_id: string | null;
+  status: "submitting" | "running" | "completed" | "failed" | "cancelled";
+  output_text: string | null;
+}
+
+interface CoordinatorTaskRow extends CoordinatorTaskInput {
+  organization_id: string;
+  assigned_agent_id: string;
+}
+
+async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+  ).bind(runId, owner).run();
+}
+
+async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: CoordinatorRunRow, owner: string, reason: string): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET status = 'failed', last_error = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+    ).bind(reason.slice(0, 1000), run.id, owner),
+    env.DB.prepare(
+      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
+    ).bind(task.id, task.attempts),
+    env.DB.prepare(
+      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
+    ).bind(task.assigned_agent_id),
+    env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', ?)"
+    ).bind(makeId(), task.id, "Hermes coordinator остановил задачу: " + reason.slice(0, 500))
+  ]);
+}
+
+async function finishCoordinatorRun(
+  env: Env,
+  task: CoordinatorTaskRow,
+  run: CoordinatorRunRow,
+  owner: string,
+  summary: string,
+  outcome: "succeeded" | "failed"
+): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+    ).bind(summary, JSON.stringify({ summary, outcome }), run.id, owner),
+    env.DB.prepare(
+      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
+    ).bind(outcome, task.id, task.attempts),
+    env.DB.prepare(
+      "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
+    ).bind(task.assigned_agent_id),
+    env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+    ).bind(makeId(), task.id, outcome, summary.slice(0, 5000))
+  ]);
+}
+
+async function processHermesCoordinator(env: Env): Promise<boolean> {
+  if (!env.HERMES_API_URL || !env.HERMES_API_KEY) return false;
+
+  const candidates = await env.DB.prepare(
+    "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.attempts, t.assigned_agent_id FROM tasks t JOIN agents a ON a.id = t.assigned_agent_id WHERE t.status = 'running' AND t.task_depth = 0 AND a.role = 'coordinator' ORDER BY t.updated_at ASC LIMIT 10"
+  ).all<CoordinatorTaskRow>();
+  const tasks = candidates.results ?? [];
+  if (tasks.length === 0) return false;
+
+  const preflight = await checkHermesSafety(env);
+  if (!preflight.ok) return false;
+
+  for (const task of tasks) {
+    const planRun = await env.DB.prepare(
+      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'plan'"
+    ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
+
+    let phase: "plan" | "summary" = "plan";
+    if (planRun?.status === "failed" || planRun?.status === "cancelled") continue;
+    if (planRun?.status === "completed") {
+      const childState = await env.DB.prepare(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN status NOT IN ('succeeded', 'failed', 'cancelled') THEN 1 ELSE 0 END) AS pending FROM tasks WHERE parent_task_id = ?"
+      ).bind(task.id).first<{ total: number; pending: number | null }>();
+      if ((childState?.pending ?? 0) > 0) continue;
+      const summaryRun = await env.DB.prepare(
+        "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
+      ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
+      if (summaryRun?.status === "completed") continue;
+      if (summaryRun?.status === "failed" || summaryRun?.status === "cancelled") continue;
+      phase = "summary";
+    }
+
+    let run = phase === "plan" ? planRun : await env.DB.prepare(
+      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
+    ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
+
+    if (!run) {
+      const daily = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+      ).first<{ total: number }>();
+      if ((daily?.total ?? 0) >= 20) return false;
+
+      const id = makeId();
+      const requestKey = await makeHermesIdempotencyKey(task.id, task.attempts, phase);
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, ?, ?, 'submitting')"
+      ).bind(id, task.id, task.attempts, phase, requestKey).run();
+      run = await env.DB.prepare(
+        "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
+      ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
+    }
+    if (!run || run.status === "completed" || run.status === "failed" || run.status === "cancelled") continue;
+
+    const owner = makeId();
+    const claimed = await env.DB.prepare(
+      "UPDATE coordinator_runs SET lease_owner = ?, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND (lease_expires_at IS NULL OR lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+    ).bind(owner, run.id).run();
+    if ((claimed.meta?.changes ?? 0) !== 1) continue;
+
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
+      ).bind(task.id, task.attempts),
+      env.DB.prepare(
+        "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
+      ).bind(task.assigned_agent_id)
+    ]);
+
+    const config = { baseUrl: env.HERMES_API_URL, apiKey: env.HERMES_API_KEY };
+    if (!run.hermes_run_id) {
+      let requestBody: { input: string; instructions: string; session_id: string };
+      if (phase === "plan") {
+        requestBody = buildCoordinatorRunRequest(task);
+      } else {
+        const childRows = await env.DB.prepare(
+          "SELECT t.id, t.title, t.status, COALESCE((SELECT e.message FROM task_events e WHERE e.task_id = t.id AND e.event_type IN ('succeeded', 'failed', 'cancelled') ORDER BY e.created_at DESC LIMIT 1), '') AS summary FROM tasks t WHERE t.parent_task_id = ? ORDER BY t.created_at ASC"
+        ).bind(task.id).all<CoordinatorChildResult>();
+        requestBody = buildCoordinatorSummaryRequest(task, childRows.results ?? []);
+      }
+      const admission = await startHermesRequest(config, requestBody, run.request_key);
+      if (admission.kind === "retry") {
+        await releaseCoordinatorRun(env, run.id, owner);
+        return true;
+      }
+      if (admission.kind === "rejected") {
+        await failCoordinatorTask(env, task, run, owner, admission.reason + " (HTTP " + admission.httpStatus + ")");
+        return true;
+      }
+      await env.DB.prepare(
+        "UPDATE coordinator_runs SET hermes_run_id = ?, status = 'running', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+      ).bind(admission.run.run_id, run.id, owner).run();
+      return true;
+    }
+
+    const statusResult = await getHermesRun(config, run.hermes_run_id);
+    if (statusResult.kind === "retry") {
+      await releaseCoordinatorRun(env, run.id, owner);
+      return true;
+    }
+    if (statusResult.kind === "rejected") {
+      await failCoordinatorTask(env, task, run, owner, "hermes_run_status_rejected_http_" + statusResult.httpStatus);
+      return true;
+    }
+    const remoteRun = statusResult.run;
+    if (remoteRun.status === "started" || remoteRun.status === "running") {
+      await releaseCoordinatorRun(env, run.id, owner);
+      return true;
+    }
+    if (remoteRun.status !== "completed" || typeof remoteRun.output !== "string") {
+      await failCoordinatorTask(env, task, run, owner, "hermes_run_" + remoteRun.status + (remoteRun.error ? ": " + remoteRun.error : ""));
+      return true;
+    }
+
+    if (phase === "plan") {
+      const plan = parseCoordinatorPlan(remoteRun.output);
+      if (!plan) {
+        await failCoordinatorTask(env, task, run, owner, "hermes_plan_invalid_json_or_schema");
+        return true;
+      }
+      const statements: D1PreparedStatement[] = [];
+      for (let index = 0; index < plan.subtasks.length; index += 1) {
+        const child = plan.subtasks[index];
+        const childId = makeId();
+        const delegationKey = "hermes-plan-" + task.attempts + "-" + index;
+        statements.push(env.DB.prepare(
+          "INSERT OR IGNORE INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth, delegation_key) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1, ? FROM tasks WHERE id = ? AND status = 'running' AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
+        ).bind(childId, child.title, child.description, child.priority, delegationKey, task.id));
+        statements.push(env.DB.prepare(
+          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана Hermes' FROM tasks WHERE parent_task_id = ? AND delegation_key = ?"
+        ).bind(makeId(), task.id, delegationKey));
+      }
+      statements.push(env.DB.prepare(
+        "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+      ).bind(remoteRun.output.slice(0, 20000), JSON.stringify(plan), run.id, owner));
+      statements.push(env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'planned', ?)"
+      ).bind(makeId(), task.id, "Hermes подготовил план: " + plan.subtasks.length + " подзадач"));
+      await env.DB.batch(statements);
+      return true;
+    }
+
+    const summary = parseCoordinatorSummary(remoteRun.output);
+    if (!summary) {
+      await failCoordinatorTask(env, task, run, owner, "hermes_summary_invalid_json_or_schema");
+      return true;
+    }
+    const childState = await env.DB.prepare(
+      "SELECT COUNT(*) AS total, SUM(CASE WHEN status != 'succeeded' THEN 1 ELSE 0 END) AS unsuccessful FROM tasks WHERE parent_task_id = ?"
+    ).bind(task.id).first<{ total: number; unsuccessful: number | null }>();
+    const outcome = (childState?.unsuccessful ?? 0) === 0 ? "succeeded" : "failed";
+    await finishCoordinatorRun(env, task, run, owner, summary.summary, outcome);
+    return true;
+  }
+  return false;
+}
+
 export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(dispatchQueuedTasks(env));
+    ctx.waitUntil((async () => {
+      await processHermesCoordinator(env);
+      await dispatchQueuedTasks(env);
+    })());
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
