@@ -5,7 +5,8 @@ const env = {
   HUB_ADMIN_TOKEN: "test-secret",
   APP_ENV: "test",
   DB: {} as D1Database,
-  CACHE: {} as KVNamespace
+  CACHE: {} as KVNamespace,
+  ASSETS: { fetch: async () => new Response("dashboard") } as Fetcher
 };
 
 describe("Worker routes", () => {
@@ -20,8 +21,15 @@ describe("Worker routes", () => {
     expect(response.status).toBe(401);
   });
 
-  it("rejects unknown routes", async () => {
-    const response = await worker.fetch(new Request("https://example.test/missing"), env);
+  it("rejects unknown API routes even with a token", async () => {
+    const response = await worker.fetch(new Request("https://example.test/api/missing", {
+      headers: { authorization: "Bearer test-secret" }
+    }), env);
     expect(response.status).toBe(404);
+  });
+
+  it("serves the static dashboard outside API routes", async () => {
+    const response = await worker.fetch(new Request("https://example.test/"), env);
+    expect(await response.text()).toBe("dashboard");
   });
 });
