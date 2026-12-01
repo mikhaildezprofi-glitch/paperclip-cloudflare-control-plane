@@ -21,9 +21,13 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - name: Verify deploy guard rejects placeholder resources
         run: |
-          output="$(node scripts/predeploy-check.mjs wrangler.test.jsonc 2>&1 || true)"
+          node scripts/predeploy-check.mjs wrangler.test.jsonc
+          cp wrangler.test.jsonc wrangler.test.placeholder.jsonc
+          sed -i 's/"database_id": "[^"]*"/"database_id": "REPLACE_WITH_TEST_D1_DATABASE_ID"/; s/"id": "[^"]*"/"id": "REPLACE_WITH_TEST_KV_NAMESPACE_ID"/' wrangler.test.placeholder.jsonc
+          output="$(node scripts/predeploy-check.mjs wrangler.test.placeholder.jsonc 2>&1 || true)"
           echo "$output"
           echo "$output" | grep -q "test D1 database_id is missing or still a placeholder"
+          rm wrangler.test.placeholder.jsonc
           base_output="$(node scripts/predeploy-check.mjs wrangler.jsonc 2>&1 || true)"
           echo "$base_output"
           echo "$base_output" | grep -q "only a Worker whose name ends with '-test' may be deployed"
