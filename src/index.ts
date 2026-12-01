@@ -57,7 +57,7 @@ async function authenticateAgent(request: Request, env: Env): Promise<{ id: stri
   const tokenHash = await sha256Hex(token);
   return env.DB.prepare(
     "SELECT id, organization_id, role FROM agents WHERE token_hash = ? AND status IN ('idle', 'working')"
-  ).bind(tokenHash).first<{ id: string; organization_id: string }>();
+  ).bind(tokenHash).first<{ id: string; organization_id: string; role: string }>();
 }
 
 async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Response> {
