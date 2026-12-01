@@ -138,20 +138,53 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: "task_not_assignable" }, 409);
     }
 
-    const agent = await env.DB.prepare(
-      "SELECT id FROM agents WHERE id = ? AND organization_id = ? AND status = 'idle'"
-    ).bind(agentId, task.organization_id).first<{ id: string }>();
-    if (!agent) return json({ error: "agent_not_available_for_organization" }, 409);
+    const claim = await env.DB.prepare(
+      "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle'"
+    ).bind(agentId, task.organization_id).run();
+    if ((claim.meta?.changes ?? 0) !== 1) {
+      return json({ error: "agent_not_available_for_organization" }, 409);
+    }
 
     const update = await env.DB.prepare(
-      "UPDATE tasks SET assigned_agent_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
     ).bind(agentId, task.id).run();
-    if ((update.meta?.changes ?? 0) !== 1) return json({ error: "task_assignment_conflict" }, 409);
+    if ((update.meta?.changes ?? 0) !== 1) {
+      await env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'").bind(agentId).run();
+      return json({ error: "task_assignment_conflict" }, 409);
+    }
 
     await env.DB.prepare(
       "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
     ).bind(makeId(), task.id, "assigned", "Задача назначена агенту " + agentId).run();
-    return json({ assigned: true, task_id: task.id, agent_id: agentId });
+    return json({ assigned: true, task_id: task.id, agent_id: agentId, status: "running" });
+  }
+
+  const finishMatch = url.pathname.match(/^\\/api\\/tasks\\/([0-9a-f-]{36})\\/finish$/i);
+  if (request.method === "POST" && finishMatch) {
+    const body = await readJson(request);
+    const outcome = body?.status;
+    if (outcome !== "succeeded" && outcome !== "failed" && outcome !== "cancelled") {
+      return json({ error: "invalid_task_outcome" }, 400);
+    }
+    const task = await env.DB.prepare(
+      "SELECT id, assigned_agent_id FROM tasks WHERE id = ? AND status = 'running'"
+    ).bind(finishMatch[1]).first<{ id: string; assigned_agent_id: string | null }>();
+    if (!task) return json({ error: "running_task_not_found" }, 404);
+
+    const update = await env.DB.prepare(
+      "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
+    ).bind(outcome, task.id).run();
+    if ((update.meta?.changes ?? 0) !== 1) return json({ error: "task_finish_conflict" }, 409);
+
+    if (task.assigned_agent_id) {
+      await env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
+      ).bind(task.assigned_agent_id).run();
+    }
+    await env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+    ).bind(makeId(), task.id, outcome, "Задача завершена: " + outcome).run();
+    return json({ finished: true, task_id: task.id, status: outcome });
   }
 
   if (request.method === "GET" && url.pathname === "/api/events") {
