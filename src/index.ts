@@ -209,7 +209,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
       ).bind(outcome, completeMatch[1], agent.id),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agent.id, agent.id),
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
@@ -251,7 +251,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
       "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts"
     ),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle' WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
+      "UPDATE agents SET status = 'idle', claim_token = NULL WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
     )
   ]);
 
@@ -281,7 +281,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
         "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
       ).bind(agent.id, claimToken),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agent.id, agent.id)
     ]);
     if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) continue;
@@ -499,7 +499,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
       ).bind(agentId, claimToken),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agentId, agentId)
     ]);
     if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) {
@@ -538,7 +538,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'cancelled', 'Задача отменена администратором' FROM tasks WHERE id = ? AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
         ).bind(makeId(), task.id, task.id),
         env.DB.prepare(
-          "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
+          "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
         )
       ]);
       if ((cancellation[2]?.meta?.changes ?? 0) !== 1) return json({ error: "task_finish_conflict" }, 409);
@@ -550,7 +550,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
       ).bind(outcome, task.id),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(task.assigned_agent_id ?? "", task.assigned_agent_id ?? ""),
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
@@ -609,7 +609,7 @@ async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: Coor
       "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
     ).bind(task.id, task.attempts, run.id, owner),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
@@ -636,7 +636,7 @@ async function finishCoordinatorRun(
       "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
     ).bind(outcome, task.id, task.attempts, run.id, owner),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
@@ -653,7 +653,7 @@ async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow):
       "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
     ).bind(task.id, task.attempts),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
+      "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working'"
     ).bind(task.assigned_agent_id),
     env.DB.prepare(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', 'Достигнут дневной лимит Hermes: 20 запусков UTC')"
