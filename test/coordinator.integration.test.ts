@@ -310,6 +310,16 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COUNT(*) AS total FROM tasks WHERE assigned_agent_id = ? AND status = 'running'"
       ).bind(raceAgentPayload.agent.id).first<{ total: number }>();
       expect(activeRaceTasks?.total).toBe(1);
+      // Retire the fixture's remaining active coordinator task so the next
+      // Cron concurrency assertion observes only its dedicated test task.
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL WHERE assigned_agent_id = ? AND status = 'running'"
+        ).bind(raceAgentPayload.agent.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'idle' WHERE id = ?"
+        ).bind(raceAgentPayload.agent.id)
+      ]);
 
       // Two simultaneous Cron invocations must not submit the same coordinator run twice.
       const cronRaceOrgResponse = await api("/api/organizations", "POST", { name: "Cron Concurrency Org" });
