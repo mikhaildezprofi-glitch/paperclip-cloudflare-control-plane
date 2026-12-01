@@ -34,6 +34,8 @@ describe("Paperclip D1 and Hermes integration", () => {
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
+    const admissionAttempts: Array<{ session_id: string; idempotency_key: string }> = [];
+    const phaseAttempts = { plan: 0, summary: 0 };
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input));
       if (url.pathname === "/v1/capabilities") {
@@ -49,7 +51,14 @@ describe("Paperclip D1 and Hermes integration", () => {
       }
       if (url.pathname === "/v1/runs" && init?.method === "POST") {
         const payload = JSON.parse(String(init.body)) as { session_id: string };
-        const runId = payload.session_id.endsWith("-summary") ? "run_summary01" : "run_plan0001";
+        const phase = payload.session_id.endsWith("-summary") ? "summary" : "plan";
+        const idempotencyKey = new Headers(init.headers).get("idempotency-key") ?? "";
+        admissionAttempts.push({ session_id: payload.session_id, idempotency_key: idempotencyKey });
+        phaseAttempts[phase] += 1;
+        if (phaseAttempts[phase] === 1) {
+          return Response.json({ error: "simulated_rate_limit" }, { status: 503 });
+        }
+        const runId = phase === "summary" ? "run_summary01" : "run_plan0001";
         runRequests.push({ run_id: runId, session_id: payload.session_id });
         return Response.json({ run_id: runId, status: "started" }, { status: 202 });
       }
@@ -117,12 +126,16 @@ describe("Paperclip D1 and Hermes integration", () => {
         .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
       expect(root).toMatchObject({ status: "running", assigned_agent_id: coordinatorPayload.agent.id });
 
-      // Second Cron submits the plan request to the mocked Hermes API.
+      // The first admission is rate-limited; the next Cron retries with the same idempotency key.
+      await runCron();
+      expect(runRequests).toHaveLength(0);
+      expect(admissionAttempts).toHaveLength(1);
       await runCron();
       expect(runRequests).toHaveLength(1);
       expect(runRequests[0].session_id).toContain("-attempt-1");
+      expect(admissionAttempts[1].idempotency_key).toBe(admissionAttempts[0].idempotency_key);
 
-      // Third Cron receives the plan and dispatches its child to a worker.
+      // The next Cron receives the plan and dispatches its child to a worker.
       await runCron();
       const child = await env.DB.prepare(
         "SELECT id, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
@@ -145,11 +158,16 @@ describe("Paperclip D1 and Hermes integration", () => {
       }), env);
       expect(completeResponse.status).toBe(200);
 
-      // Fourth Cron submits the summary request; fifth receives and commits it.
+      // Summary admission is also retried with a stable idempotency key after a simulated outage.
       await runCron();
+      expect(admissionAttempts).toHaveLength(3);
       await runCron();
       expect(runRequests).toHaveLength(2);
       expect(runRequests[1].session_id).toContain("-summary");
+      expect(admissionAttempts[3].idempotency_key).toBe(admissionAttempts[2].idempotency_key);
+
+      // The next Cron receives and commits the summary.
+      await runCron();
 
       root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
         .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
@@ -157,7 +175,47 @@ describe("Paperclip D1 and Hermes integration", () => {
       const finalEvent = await env.DB.prepare(
         "SELECT message FROM task_events WHERE task_id = ? AND event_type = 'succeeded' ORDER BY created_at DESC LIMIT 1"
       ).bind(taskId).first<{ message: string }>();
+
       expect(finalEvent?.message).toBe("Подзадача успешно выполнена.");
+
+      // Fill the remaining daily budget, then prove a 21st new run is not admitted.
+      const quotaSeedStatements: D1PreparedStatement[] = [];
+      for (let index = 0; index < 18; index += 1) {
+        const seedTaskId = crypto.randomUUID();
+        quotaSeedStatements.push(env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, ?, '', 3, 'succeeded')"
+        ).bind(seedTaskId, organizationId, "Quota seed " + index));
+        quotaSeedStatements.push(env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, 1, 'plan', ?, 'completed')"
+        ).bind(crypto.randomUUID(), seedTaskId, "quota-seed-key-" + index));
+      }
+      await env.DB.batch(quotaSeedStatements);
+
+      const limitedTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Задача сверх дневной квоты",
+        description: "Не должна запускать Hermes",
+        priority: 1
+      });
+      const limitedTaskPayload = await limitedTaskResponse.json() as { task: { id: string } };
+      const limitedTaskId = limitedTaskPayload.task.id;
+      const assignLimited = await api("/api/tasks/" + limitedTaskId + "/assign", "POST", {
+        agent_id: coordinatorPayload.agent.id
+      });
+      expect(assignLimited.status).toBe(200);
+
+      await runCron();
+      const limitedTask = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?")
+        .bind(limitedTaskId).first<{ status: string }>();
+      expect(limitedTask?.status).toBe("failed");
+      const totalRuns = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+      ).first<{ total: number }>();
+      expect(totalRuns?.total).toBe(20);
+      const rejectedRun = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
+      ).bind(limitedTaskId).first<{ total: number }>();
+      expect(rejectedRun?.total).toBe(0);
     } finally {
       globalThis.fetch = originalFetch;
     }
