@@ -117,6 +117,43 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ task: { id, organization_id: organizationId, title, description, priority, status: "queued" } }, 201);
   }
 
+  if (request.method === "GET" && url.pathname === "/api/queue") {
+    const result = await env.DB.prepare(
+      "SELECT id, organization_id, title, description, priority, created_at FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 100"
+    ).all();
+    return json({ queue: result.results ?? [] });
+  }
+
+  const assignMatch = url.pathname.match(/^\\/api\\/tasks\\/([0-9a-f-]{36})\\/assign$/i);
+  if (request.method === "POST" && assignMatch) {
+    const body = await readJson(request);
+    const agentId = typeof body?.agent_id === "string" ? body.agent_id.trim() : "";
+    if (!agentId) return json({ error: "invalid_agent_id" }, 400);
+
+    const task = await env.DB.prepare(
+      "SELECT id, organization_id, status, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null }>();
+    if (!task) return json({ error: "task_not_found" }, 404);
+    if (task.status !== "queued" || task.assigned_agent_id) {
+      return json({ error: "task_not_assignable" }, 409);
+    }
+
+    const agent = await env.DB.prepare(
+      "SELECT id FROM agents WHERE id = ? AND organization_id = ? AND status = 'idle'"
+    ).bind(agentId, task.organization_id).first<{ id: string }>();
+    if (!agent) return json({ error: "agent_not_available_for_organization" }, 409);
+
+    const update = await env.DB.prepare(
+      "UPDATE tasks SET assigned_agent_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+    ).bind(agentId, task.id).run();
+    if ((update.meta?.changes ?? 0) !== 1) return json({ error: "task_assignment_conflict" }, 409);
+
+    await env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+    ).bind(makeId(), task.id, "assigned", "Задача назначена агенту " + agentId).run();
+    return json({ assigned: true, task_id: task.id, agent_id: agentId });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/events") {
     const result = await env.DB.prepare(
       "SELECT e.id, e.task_id, e.event_type, e.message, e.created_at, t.title AS task_title FROM task_events e JOIN tasks t ON t.id = e.task_id ORDER BY e.created_at DESC LIMIT 100"
