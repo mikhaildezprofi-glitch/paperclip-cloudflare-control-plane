@@ -454,7 +454,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       ).bind(agentId, task.id, agentId, agentId, task.id),
       env.DB.prepare(
         "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
-      ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId)
+      ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      ).bind(agentId, agentId)
     ]);
     if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) {
       return json({ error: "agent_or_task_assignment_conflict" }, 409);
