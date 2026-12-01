@@ -6,7 +6,7 @@ const env = {
   APP_ENV: "test",
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
-  ASSETS: { fetch: async () => new Response("dashboard") } as Fetcher
+  ASSETS: { fetch: async () => new Response("dashboard") } as unknown as Fetcher
 };
 
 describe("Worker routes", () => {
