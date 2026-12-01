@@ -419,6 +419,105 @@ describe("Paperclip D1 and Hermes integration", () => {
       } finally {
         globalThis.fetch = concurrencyFetch;
       }
+
+      // A response from an owner whose lease was replaced must not be committed.
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE tasks SET status = 'succeeded', lease_expires_at = NULL WHERE id = ?"
+        ).bind(cronRaceTaskId),
+        env.DB.prepare(
+          "UPDATE coordinator_runs SET status = 'completed', lease_owner = NULL, lease_expires_at = NULL WHERE id = ?"
+        ).bind(cronRaceRunId),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'idle' WHERE id = ?"
+        ).bind(cronRaceAgentPayload.agent.id)
+      ]);
+
+      const staleOrgResponse = await api("/api/organizations", "POST", { name: "Stale Coordinator Owner Org" });
+      const staleOrgPayload = await staleOrgResponse.json() as { organization: { id: string } };
+      const staleAgentResponse = await api("/api/agents", "POST", {
+        organization_id: staleOrgPayload.organization.id,
+        name: "Stale Owner Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
+      const staleTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: staleOrgPayload.organization.id,
+        title: "Stale coordinator response",
+        description: "An old lease owner must not commit a late admission result",
+        priority: 1
+      });
+      const staleTaskPayload = await staleTaskResponse.json() as { task: { id: string } };
+      const staleTaskId = staleTaskPayload.task.id;
+      const staleAssignResponse = await api("/api/tasks/" + staleTaskId + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(staleAssignResponse.status).toBe(200);
+      const staleTaskAttempt = await env.DB.prepare(
+        "SELECT attempts FROM tasks WHERE id = ?"
+      ).bind(staleTaskId).first<{ attempts: number }>();
+      const staleRunId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, 'plan', ?, 'submitting')"
+      ).bind(staleRunId, staleTaskId, staleTaskAttempt?.attempts, "stale-owner-idempotency-key").run();
+
+      let markStaleAdmissionEntered!: () => void;
+      const staleAdmissionEntered = new Promise<void>(resolve => {
+        markStaleAdmissionEntered = resolve;
+      });
+      let resolveStaleAdmission!: (response: Response) => void;
+      const delayedStaleAdmission = new Promise<Response>(resolve => {
+        resolveStaleAdmission = resolve;
+      });
+      const staleOwnerFetch = globalThis.fetch;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/capabilities") {
+          return Response.json({
+            platform: "hermes-agent",
+            model: "test-hermes",
+            auth: { required: true },
+            features: { responses_api: true }
+          });
+        }
+        if (url.pathname === "/v1/toolsets") {
+          return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+        }
+        if (url.pathname === "/v1/runs" && init?.method === "POST") {
+          markStaleAdmissionEntered();
+          return delayedStaleAdmission;
+        }
+        return Response.json({ error: "unexpected_stale_owner_request", path: url.pathname }, { status: 500 });
+      };
+
+      try {
+        const staleCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, staleCronContext);
+        await staleAdmissionEntered;
+
+        await env.DB.prepare(
+          "UPDATE coordinator_runs SET lease_owner = 'replacement-owner', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds') WHERE id = ?"
+        ).bind(staleRunId).run();
+
+        resolveStaleAdmission(Response.json({ run_id: "run_staleowner01", status: "started" }, { status: 202 }));
+        await waitOnExecutionContext(staleCronContext);
+
+        const staleRunAfterResponse = await env.DB.prepare(
+          "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
+        ).bind(staleRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
+        expect(staleRunAfterResponse).toMatchObject({
+          hermes_run_id: null,
+          status: "submitting",
+          lease_owner: "replacement-owner"
+        });
+        const staleTaskAfterResponse = await env.DB.prepare(
+          "SELECT status FROM tasks WHERE id = ?"
+        ).bind(staleTaskId).first<{ status: string }>();
+        expect(staleTaskAfterResponse?.status).toBe("running");
+      } finally {
+        globalThis.fetch = staleOwnerFetch;
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
