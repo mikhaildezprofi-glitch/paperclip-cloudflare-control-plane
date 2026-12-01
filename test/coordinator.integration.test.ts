@@ -251,6 +251,16 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(exhaustedChildId, organizationId, secondWorkerPayload.agent.id, exhaustedParentId)
       ]);
 
+      const heartbeatResponse = await worker.fetch(new Request("https://paperclip.test/agent/heartbeat", {
+        method: "POST",
+        headers: { authorization: "Bearer " + workerPayload.agent_token }
+      }), env);
+      expect(heartbeatResponse.status).toBe(200);
+      const leaseAfterLateHeartbeat = await env.DB.prepare(
+        "SELECT lease_expires_at FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ lease_expires_at: string }>();
+      expect(leaseAfterLateHeartbeat?.lease_expires_at).toBe("2000-01-01T00:00:00.000Z");
+
       await runCron();
       const retriedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
@@ -268,6 +278,38 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT status FROM agents WHERE id = ?"
       ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
       expect(releasedWorker?.status).toBe("idle");
+
+      // Concurrent manual assignment must not let one agent own two active tasks.
+      const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
+      const raceOrgPayload = await raceOrgResponse.json() as { organization: { id: string } };
+      const raceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: raceOrgPayload.organization.id,
+        name: "Race Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const raceAgentPayload = await raceAgentResponse.json() as { agent: { id: string } };
+      const raceTaskIds: string[] = [];
+      for (const title of ["Race task A", "Race task B"]) {
+        const response = await api("/api/tasks", "POST", {
+          organization_id: raceOrgPayload.organization.id,
+          title,
+          description: "Concurrent assignment regression",
+          priority: 2
+        });
+        const payload = await response.json() as { task: { id: string } };
+        raceTaskIds.push(payload.task.id);
+      }
+      const raceResults = await Promise.all(raceTaskIds.map(taskId =>
+        api("/api/tasks/" + taskId + "/assign", "POST", { agent_id: raceAgentPayload.agent.id })
+      ));
+      const raceStatuses = await Promise.all(raceResults.map(response => response.status));
+      expect(raceStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(raceStatuses.filter(status => status === 409)).toHaveLength(1);
+      const activeRaceTasks = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE assigned_agent_id = ? AND status = 'running'"
+      ).bind(raceAgentPayload.agent.id).first<{ total: number }>();
+      expect(activeRaceTasks?.total).toBe(1);
     } finally {
       globalThis.fetch = originalFetch;
     }
