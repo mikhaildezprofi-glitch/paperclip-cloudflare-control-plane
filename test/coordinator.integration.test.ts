@@ -563,7 +563,7 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(retryWorkerPayload.agent.id),
         env.DB.prepare(
           "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Retry exhaustion task', '', 2, 'running', ?, ?, 1, 1, 3, '2000-01-01T00:00:00.000Z')"
-        ).bind(retryTaskId, retryOrgPayload.organization.id, retryWorkerPayload.agent.id, retryParentId)
+        ).bind(retryTaskId, retryOrgPayload.organization.id, retryWorkerPayload.agent.id, retryExhaustionParentId)
       ]);
 
       await runCron();
