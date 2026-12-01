@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test",
+    "check": "tsc --noEmit && vitest run",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },
