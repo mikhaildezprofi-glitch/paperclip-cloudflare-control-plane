@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const worker = exports.default as unknown as {
   fetch(request: Request): Promise<Response>;
@@ -25,11 +25,6 @@ async function runCron(): Promise<void> {
 }
 
 describe("Paperclip D1 and Hermes integration", () => {
-  afterEach(() => {
-    // Restore the runtime fetch after each test, including failed assertions.
-    vi.unstubAllGlobals();
-  });
-
   it("applies every migration and completes task → plan → worker → summary", async () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
