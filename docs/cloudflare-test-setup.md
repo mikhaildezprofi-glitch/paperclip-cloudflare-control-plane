@@ -1,69 +1,86 @@
 # Изолированное тестовое окружение Cloudflare
 
-Эта инструкция относится только к `wrangler.test.jsonc`. Не используйте для неё D1/KV из других проектов или production.
+Эта инструкция относится только к **wrangler.test.jsonc**. Не используйте для неё D1/KV из других проектов или production.
 
-## 1. Создать тестовую D1
+## 1. Уже созданные ресурсы
 
-В Cloudflare Dashboard откройте **Workers & Pages → D1 SQL Database → Create database**.
+Для этого проекта созданы отдельные ресурсы:
 
-- Имя: `paperclip-control-plane-test`.
-- Выберите доступный бесплатный вариант/регион.
-- После создания скопируйте Database ID.
+- D1 database: **paperclip-control-plane-test**
+- KV namespace: **paperclip-control-plane-test**
 
-Официальная инструкция: https://developers.cloudflare.com/d1/get-started/
+Их ID уже внесены в **wrangler.test.jsonc**. D1 привязана как **DB**, KV как **CACHE**. Имя KV binding должно быть именно **CACHE**, даже если в панели Cloudflare namespace отображается под другим именем.
 
-## 2. Создать тестовый KV namespace
+Не переносите эти ID в **wrangler.jsonc** и не заменяйте ими ресурсы других проектов.
 
-Откройте **Workers & Pages → KV → Create namespace**.
+## 2. Как будет выполняться безопасное развёртывание
 
-- Имя: `paperclip-control-plane-test`.
-- Скопируйте Namespace ID.
+Для работы без локального компьютера используем Cloudflare Workers Builds с GitHub. Официальные инструкции:
 
-Официальная инструкция: https://developers.cloudflare.com/kv/get-started/
+- https://developers.cloudflare.com/workers/ci-cd/builds/
+- https://developers.cloudflare.com/workers/ci-cd/builds/configuration/
 
-## 3. Заполнить только тестовую конфигурацию
+Параметры проекта:
 
-В файле `wrangler.test.jsonc` замените:
+| Настройка | Значение |
+|---|---|
+| Worker name | paperclip-cloudflare-control-plane-test |
+| Repository | mikhaildezprofi-glitch/paperclip-cloudflare-control-plane |
+| Production branch | feature/cloudflare-control-plane-foundation |
+| Root directory | корень репозитория (/) |
+| Build command | оставить пустым |
+| Deploy command | pnpm deploy |
+| Preview builds | отключить |
 
-- `REPLACE_WITH_TEST_D1_DATABASE_ID` на ID созданной тестовой D1.
-- `REPLACE_WITH_TEST_KV_NAMESPACE_ID` на ID созданного тестового KV.
+**Критически важно:** production branch в Workers Builds здесь означает только ветку, которую Cloudflare Builds автоматически разворачивает для этого отдельного тестового Worker. Это не GitHub main и не production-среда других проектов. Не подключайте к этому Worker ветку main.
 
-Не переносите эти ID в `wrangler.jsonc` и не используйте идентификаторы из других проектов. Pre-deploy guard отклонит placeholders и совпадения с базовыми ID.
+Не подключайте Workers Builds и не нажимайте Save and Deploy до отдельного подтверждения. После подключения каждый push в указанную ветку может автоматически запускать deploy.
 
-## 4. Подготовить административный секрет
+Workers Builds автоматически создаёт свой токен развёртывания Cloudflare; отдельный Cloudflare API token в GitHub Secrets добавлять не нужно.
 
-Сгенерируйте длинный случайный токен и храните его только как Cloudflare Secret с именем `HUB_ADMIN_TOKEN`. Не добавляйте его в GitHub, JSON-файлы, `vars` или сообщения.
+## 3. Что делает команда deploy
 
-После первого развёртывания тестового Worker секрет можно добавить через **Workers & Pages → paperclip-cloudflare-control-plane-test → Settings → Variables and Secrets → Add → Secret**.
+Скрипт **pnpm deploy** выполняет строго такую последовательность:
 
-Документация: https://developers.cloudflare.com/workers/configuration/secrets/
+1. Проверяет конфигурацию через **scripts/predeploy-check.mjs**.
+2. Применяет SQL migrations только к D1 binding **DB** из **wrangler.test.jsonc**.
+3. Разворачивает только Worker из **wrangler.test.jsonc**.
 
-## 5. Применить миграции и развернуть
+Guard запрещает неподходящее имя Worker, не-test окружение, custom routes/domains, placeholder ID, совпадение D1/KV ID с базовой конфигурацией, неправильные bindings и ошибки в нумерации миграций.
 
-Команды для среды с установленными Node.js 22+ и pnpm:
+Миграции применяются до публикации Worker, поэтому Cron не запустится на пустой схеме.
 
-```sh
-pnpm install
-pnpm exec wrangler d1 migrations list paperclip-control-plane-test --remote --config wrangler.test.jsonc
-pnpm exec wrangler d1 migrations apply paperclip-control-plane-test --remote --config wrangler.test.jsonc
-pnpm deploy
-```
+## 4. Административный секрет HUB_ADMIN_TOKEN
 
-Команда `pnpm deploy` разворачивает только `wrangler.test.jsonc` и предварительно запускает защитную проверку. Она откажется работать, если ID не заполнены, Worker не имеет суффикс `-test`, `APP_ENV` не равен `test`, нет панели или нарушена нумерация миграций.
+Секрет не хранится в GitHub, репозитории, vars или переписке.
 
-## 6. Проверить тестовый Worker
+После первого deploy:
 
-После deploy:
+1. Открой Cloudflare Dashboard → Workers & Pages.
+2. Выбери **paperclip-cloudflare-control-plane-test**.
+3. Открой **Settings → Variables and Secrets**.
+4. Добавь переменную типа **Secret** с именем **HUB_ADMIN_TOKEN**.
+5. Вставь длинный случайный токен, созданный в менеджере паролей, и сохрани.
 
-- `GET /health` должен вернуть `status: ok` и `environment: test`.
-- Без Bearer token запросы к `/api/*` должны быть отклонены.
-- После установки `HUB_ADMIN_TOKEN` панель должна подключаться к API.
-- Не регистрируйте реальные рабочие агенты и не передавайте реальные задачи в тестовое окружение.
+Официальная документация: https://developers.cloudflare.com/workers/configuration/secrets/
+
+До добавления секрета все административные **/api/** маршруты закрыты. Не отправляй токен в чат и не сохраняй его в GitHub.
+
+## 5. Проверка после развёртывания
+
+Cloudflare покажет workers.dev URL тестового Worker. Проверки:
+
+- GET /health должен вернуть status: ok и environment: test.
+- GET /api/organizations без Bearer token должен вернуть отказ авторизации.
+- После установки HUB_ADMIN_TOKEN панель должна подключаться к API с этим токеном.
+- В D1 должны быть применены все миграции с 0001 по 0009.
+
+Не регистрируй реальные рабочие агенты и не передавай реальные задачи в тестовое окружение.
 
 ## Границы безопасности
 
-- Эта инструкция не создаёт ресурсы автоматически и не запускает deploy.
-- Тестовый Worker имеет отдельное имя и отдельные D1/KV.
-- Hermes не подключается на этом этапе. Не добавляйте `HERMES_API_URL` или `HERMES_API_KEY` до отдельной проверки.
-- Не включайте платные планы, Workers Paid или платные API.
-- `main` и остальные репозитории не затрагиваются.
+- Документация сама по себе не создаёт Worker и не запускает deploy.
+- Никаких production ID, секретов или API-ключей других проектов здесь нет.
+- Hermes пока не подключается. Не добавляй HERMES_API_URL или HERMES_API_KEY до отдельной проверки.
+- Не включай платные планы, Workers Paid или платные API.
+- main и остальные репозитории не затрагиваются.
