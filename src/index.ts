@@ -227,24 +227,21 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
     ).bind(task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").first<{ id: string }>();
     if (!agent) continue;
 
-    const claim = await env.DB.prepare(
-      "UPDATE agents SET status = 'working' WHERE id = ? AND status = 'idle'"
-    ).bind(agent.id).run();
-    if ((claim.meta?.changes ?? 0) !== 1) continue;
-
-    const update = await env.DB.prepare(
-      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
-    ).bind(agent.id, task.id).run();
-    if ((update.meta?.changes ?? 0) !== 1) {
-      await env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
-      ).bind(agent.id).run();
-      continue;
-    }
-
-    await env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
-    ).bind(makeId(), task.id, "assigned", "Планировщик назначил задачу агенту " + agent.id).run();
+    const assignment = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE agents SET status = 'working' WHERE id = ? AND status = 'idle' AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
+      ).bind(agent.id, task.id),
+      env.DB.prepare(
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working') AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+      ).bind(agent.id, task.id, agent.id, agent.id, task.id),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
+      ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      ).bind(agent.id, agent.id)
+    ]);
+    if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) continue;
     assigned += 1;
   }
   return assigned;
