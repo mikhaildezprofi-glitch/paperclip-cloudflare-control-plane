@@ -552,12 +552,12 @@ describe("Paperclip D1 and Hermes integration", () => {
         provider: "test"
       });
       const retryWorkerPayload = await retryWorkerResponse.json() as { agent: { id: string } };
-      const retryParentId = crypto.randomUUID();
+      const retryExhaustionParentId = crypto.randomUUID();
       const retryTaskId = crypto.randomUUID();
       await env.DB.batch([
         env.DB.prepare(
           "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Retry fixture parent', '', 3, 'succeeded', 0)"
-        ).bind(retryParentId, retryOrgPayload.organization.id),
+        ).bind(retryExhaustionParentId, retryOrgPayload.organization.id),
         env.DB.prepare(
           "UPDATE agents SET status = 'working' WHERE id = ?"
         ).bind(retryWorkerPayload.agent.id),
