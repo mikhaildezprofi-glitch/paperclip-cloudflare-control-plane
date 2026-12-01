@@ -503,6 +503,31 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     ).bind(finishMatch[1]).first<{ id: string; assigned_agent_id: string | null }>();
     if (!task) return json({ error: "running_task_not_found" }, 404);
 
+    if (outcome === "cancelled") {
+      const cancellation = await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('submitting', 'running')"
+        ).bind(task.id, task.id, task.id),
+        env.DB.prepare(
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running')"
+        ).bind(task.id, task.id),
+        env.DB.prepare(
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
+        ).bind(task.id),
+        env.DB.prepare(
+          "INSERT INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Задача отменена вместе с родительской задачей' FROM tasks WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')"
+        ).bind(task.id, task.id),
+        env.DB.prepare(
+          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'cancelled', 'Задача отменена администратором' FROM tasks WHERE id = ? AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')"
+        ).bind(makeId(), task.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
+        )
+      ]);
+      if ((cancellation[2]?.meta?.changes ?? 0) !== 1) return json({ error: "task_finish_conflict" }, 409);
+      return json({ finished: true, task_id: task.id, status: "cancelled", descendants_cancelled: cancellation[1]?.meta?.changes ?? 0 });
+    }
+
     const completion = await env.DB.batch([
       env.DB.prepare(
         "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
