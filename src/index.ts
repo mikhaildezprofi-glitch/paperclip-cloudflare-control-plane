@@ -268,8 +268,17 @@ async function checkHermesSafety(env: Env): Promise<Response> {
         ? (toolsetsPayload as { toolsets: unknown[] }).toolsets
         : null;
 
-    if (!capabilities || typeof capabilities !== "object" ||
-        (capabilities as JsonRecord).platform !== "hermes-agent" ||
+    const capabilityRecord = capabilities !== null && typeof capabilities === "object"
+      ? capabilities as JsonRecord
+      : null;
+    const features = capabilityRecord?.features !== null && typeof capabilityRecord?.features === "object"
+      ? capabilityRecord.features as JsonRecord
+      : null;
+    const auth = capabilityRecord?.auth !== null && typeof capabilityRecord?.auth === "object"
+      ? capabilityRecord.auth as JsonRecord
+      : null;
+    if (!capabilityRecord || capabilityRecord.platform !== "hermes-agent" ||
+        features?.responses_api !== true || auth?.required !== true ||
         !toolsets || !toolsets.every(item => item !== null && typeof item === "object" &&
           typeof (item as JsonRecord).name === "string" && typeof (item as JsonRecord).enabled === "boolean")) {
       return json({ ready: false, configured: true, reason: "hermes_preflight_schema_unrecognized" }, 503);
@@ -293,7 +302,7 @@ async function checkHermesSafety(env: Env): Promise<Response> {
       ready: true,
       configured: true,
       platform: "hermes-agent",
-      model: typeof (capabilities as JsonRecord).model === "string" ? (capabilities as JsonRecord).model : null,
+      model: typeof capabilityRecord.model === "string" ? capabilityRecord.model : null,
       enabled_toolsets: []
     });
   } catch {
