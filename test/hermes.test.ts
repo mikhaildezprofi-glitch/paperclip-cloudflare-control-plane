@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCoordinatorRunRequest,
+  buildCoordinatorSummaryRequest,
   startHermesRun,
   makeHermesIdempotencyKey,
   parseCoordinatorPlan,
+  parseCoordinatorSummary,
   parseHermesRunStart,
   parseHermesRunStatus
 } from "../src/hermes";
@@ -34,6 +36,7 @@ describe("Hermes coordinator protocol", () => {
       .toMatchObject({ run_id: "run_abcdef", status: "running" });
     expect(parseHermesRunStatus({ run_id: "run_abcdef", status: "completed", output: "ok" }))
       .toMatchObject({ status: "completed", output: "ok" });
+    expect(parseHermesRunStatus({ run_id: "run_abcdef", status: "interrupted" })).toMatchObject({ status: "interrupted" });
     expect(parseHermesRunStatus({ run_id: "run_abcdef", status: "unknown" })).toBeNull();
   });
 
@@ -90,6 +93,18 @@ describe("Hermes coordinator protocol", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("builds a summary request from bounded child results and parses its strict JSON", () => {
+    const request = buildCoordinatorSummaryRequest(
+      { id: "task-1", title: "Main", description: "Do work", priority: 2, attempts: 1 },
+      [{ id: "child-1", title: "Part", status: "succeeded", summary: "Done" }]
+    );
+    expect(request.session_id).toBe("paperclip-task-1-attempt-1-summary");
+    expect(request.input).toContain('"status":"succeeded"');
+    expect(parseCoordinatorSummary('{"summary":"Итог готов"}')).toEqual({ summary: "Итог готов" });
+    expect(parseCoordinatorSummary('{"summary":""}')).toBeNull();
+    expect(parseCoordinatorSummary('Summary: done')).toBeNull();
   });
 
   it("derives deterministic, phase-specific idempotency keys", async () => {
