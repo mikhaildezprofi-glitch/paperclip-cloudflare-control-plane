@@ -24,6 +24,8 @@
 - `POST /api/tasks/:id/finish` — фиксация результата (`succeeded`, `failed`, `cancelled`) и освобождение агента.
 - `GET /api/events` — журнал событий.
 - `POST /agent/heartbeat` — heartbeat агента.
+- `POST /agent/tasks` — создание подзадач активной задачи; только роль `coordinator`, максимум 10 детей и глубина делегирования до 2.
+- `GET /agent/tasks/:id/children` — получение статусов подзадач; координатор не может завершить родительскую задачу, пока дочерние не завершены.
 - `GET /agent/task` — получение назначенной задачи.
 - `POST /agent/tasks/:id/complete` — отправка результата своей задачи.
 
