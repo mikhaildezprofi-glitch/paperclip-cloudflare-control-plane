@@ -174,24 +174,23 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     ).bind(completeMatch[1], agent.id).first<{ id: string }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
 
-    const completion = await env.DB.prepare(
-      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
-    ).bind(outcome, completeMatch[1], agent.id).run();
-    if ((completion.meta?.changes ?? 0) !== 1) {
+    const completion = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
+      ).bind(outcome, completeMatch[1], agent.id),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      ).bind(agent.id, agent.id),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
+      ).bind(makeId(), outcome, summary || ("Агент завершил задачу: " + outcome), completeMatch[1], outcome)
+    ]);
+    if ((completion[0]?.meta?.changes ?? 0) !== 1) {
       const current = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
       ).bind(completeMatch[1], agent.id).first<{ total: number }>();
       return current?.total ? json({ error: "child_tasks_pending" }, 409) : json({ error: "task_completion_conflict" }, 409);
     }
-
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
-      ).bind(agent.id, agent.id),
-      env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
-      ).bind(makeId(), completeMatch[1], outcome, summary || ("Агент завершил задачу: " + outcome))
-    ]);
     return json({ completed: true, task_id: completeMatch[1], status: outcome });
   }
 
