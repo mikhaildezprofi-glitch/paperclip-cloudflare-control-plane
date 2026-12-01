@@ -310,6 +310,105 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COUNT(*) AS total FROM tasks WHERE assigned_agent_id = ? AND status = 'running'"
       ).bind(raceAgentPayload.agent.id).first<{ total: number }>();
       expect(activeRaceTasks?.total).toBe(1);
+
+      // Two simultaneous Cron invocations must not submit the same coordinator run twice.
+      const cronRaceOrgResponse = await api("/api/organizations", "POST", { name: "Cron Concurrency Org" });
+      const cronRaceOrgPayload = await cronRaceOrgResponse.json() as { organization: { id: string } };
+      const cronRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: cronRaceOrgPayload.organization.id,
+        name: "Cron Race Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const cronRaceAgentPayload = await cronRaceAgentResponse.json() as { agent: { id: string } };
+      const cronRaceTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: cronRaceOrgPayload.organization.id,
+        title: "Concurrent Cron task",
+        description: "Only one Hermes admission may be active",
+        priority: 1
+      });
+      const cronRaceTaskPayload = await cronRaceTaskResponse.json() as { task: { id: string } };
+      const cronRaceTaskId = cronRaceTaskPayload.task.id;
+      const cronRaceAssign = await api("/api/tasks/" + cronRaceTaskId + "/assign", "POST", {
+        agent_id: cronRaceAgentPayload.agent.id
+      });
+      expect(cronRaceAssign.status).toBe(200);
+
+      const cronRaceTask = await env.DB.prepare(
+        "SELECT attempts FROM tasks WHERE id = ?"
+      ).bind(cronRaceTaskId).first<{ attempts: number }>();
+      expect(cronRaceTask?.attempts).toBeGreaterThan(0);
+      const cronRaceRunId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, 'plan', ?, 'submitting')"
+      ).bind(cronRaceRunId, cronRaceTaskId, cronRaceTask?.attempts, "cron-race-idempotency-key").run();
+
+      let markAdmissionEntered!: () => void;
+      const admissionEntered = new Promise<void>(resolve => {
+        markAdmissionEntered = resolve;
+      });
+      let resolveAdmission!: (response: Response) => void;
+      const delayedAdmission = new Promise<Response>(resolve => {
+        resolveAdmission = resolve;
+      });
+      let concurrentAdmissionCount = 0;
+      const concurrencyFetch = globalThis.fetch;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/capabilities") {
+          return Response.json({
+            platform: "hermes-agent",
+            model: "test-hermes",
+            auth: { required: true },
+            features: { responses_api: true }
+          });
+        }
+        if (url.pathname === "/v1/toolsets") {
+          return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+        }
+        if (url.pathname === "/v1/runs" && init?.method === "POST") {
+          concurrentAdmissionCount += 1;
+          markAdmissionEntered();
+          return delayedAdmission;
+        }
+        return Response.json({ error: "unexpected_concurrency_test_request", path: url.pathname }, { status: 500 });
+      };
+
+      try {
+        const firstCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, firstCronContext);
+        await admissionEntered;
+
+        const secondCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, secondCronContext);
+        await waitOnExecutionContext(secondCronContext);
+
+        expect(concurrentAdmissionCount).toBe(1);
+        const activeRunLease = await env.DB.prepare(
+          "SELECT lease_owner, status FROM coordinator_runs WHERE id = ?"
+        ).bind(cronRaceRunId).first<{ lease_owner: string | null; status: string }>();
+        expect(activeRunLease?.lease_owner).toBeTruthy();
+        expect(activeRunLease?.status).toBe("submitting");
+
+        resolveAdmission(Response.json({ run_id: "run_cronrace01", status: "started" }, { status: 202 }));
+        await waitOnExecutionContext(firstCronContext);
+
+        const committedCronRun = await env.DB.prepare(
+          "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
+        ).bind(cronRaceRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
+        expect(committedCronRun).toMatchObject({
+          hermes_run_id: "run_cronrace01",
+          status: "running",
+          lease_owner: null
+        });
+        const cronRunCount = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'plan'"
+        ).bind(cronRaceTaskId, cronRaceTask?.attempts).first<{ total: number }>();
+        expect(cronRunCount?.total).toBe(1);
+        expect(concurrentAdmissionCount).toBe(1);
+      } finally {
+        globalThis.fetch = concurrencyFetch;
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
