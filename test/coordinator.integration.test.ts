@@ -261,6 +261,17 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(retryChildId).first<{ lease_expires_at: string }>();
       expect(leaseAfterLateHeartbeat?.lease_expires_at).toBe("2000-01-01T00:00:00.000Z");
 
+      const lateCompletionResponse = await worker.fetch(new Request("https://paperclip.test/agent/tasks/" + retryChildId + "/complete", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + workerPayload.agent_token,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ status: "succeeded", summary: "Late completion must be rejected" })
+      }), env);
+      expect(lateCompletionResponse.status).toBe(409);
+      expect(await lateCompletionResponse.json()).toMatchObject({ error: "task_completion_conflict" });
+
       await runCron();
       const retriedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
