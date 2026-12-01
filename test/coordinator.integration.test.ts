@@ -261,6 +261,12 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(retryChildId).first<{ lease_expires_at: string }>();
       expect(leaseAfterLateHeartbeat?.lease_expires_at).toBe("2000-01-01T00:00:00.000Z");
 
+      const latePollingResponse = await worker.fetch(new Request("https://paperclip.test/agent/task", {
+        headers: { authorization: "Bearer " + workerPayload.agent_token }
+      }), env);
+      expect(latePollingResponse.status).toBe(200);
+      expect(await latePollingResponse.json()).toMatchObject({ task: null });
+
       const lateCompletionResponse = await worker.fetch(new Request("https://paperclip.test/agent/tasks/" + retryChildId + "/complete", {
         method: "POST",
         headers: {
