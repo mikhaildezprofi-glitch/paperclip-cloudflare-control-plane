@@ -4,7 +4,7 @@ import workerModule from "../src/index";
 import { describe, expect, it } from "vitest";
 
 const worker = workerModule as unknown as {
-  fetch(request: Request): Promise<Response>;
+  fetch(request: Request, env: Cloudflare.Env): Promise<Response>;
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext): Promise<void>;
 };
 
@@ -16,7 +16,7 @@ async function api(path: string, method = "GET", body?: unknown, token = "integr
       ...(body === undefined ? {} : { "content-type": "application/json" })
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
-  }));
+  }), env);
 }
 
 async function runCron(): Promise<void> {
@@ -131,7 +131,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       const workerTaskResponse = await worker.fetch(new Request("https://paperclip.test/agent/task", {
         headers: { authorization: "Bearer " + workerPayload.agent_token }
-      }));
+      }), env);
       expect(workerTaskResponse.status).toBe(200);
       expect(await workerTaskResponse.json()).toMatchObject({ task: { id: child?.id } });
 
@@ -142,7 +142,7 @@ describe("Paperclip D1 and Hermes integration", () => {
           "content-type": "application/json"
         },
         body: JSON.stringify({ status: "succeeded", summary: "Проверка завершена успешно" })
-      }));
+      }), env);
       expect(completeResponse.status).toBe(200);
 
       // Fourth Cron submits the summary request; fifth receives and commits it.
