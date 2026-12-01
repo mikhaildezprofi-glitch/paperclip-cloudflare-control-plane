@@ -60,6 +60,91 @@ export function buildCoordinatorRunRequest(task: CoordinatorTaskInput): {
   };
 }
 
+
+export interface HermesApiConfig {
+  baseUrl: string;
+  apiKey: string;
+}
+
+export type HermesAdmissionResult =
+  | { kind: "accepted"; run: HermesRunStart; replayed: boolean }
+  | { kind: "retry"; httpStatus: number }
+  | { kind: "rejected"; httpStatus: number; reason: string };
+
+function hermesEndpoint(baseUrl: string, path: string): string | null {
+  try {
+    const base = new URL(baseUrl);
+    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return null;
+    return new URL(base.pathname.replace(/\\/$/, "") + path, base.origin).toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function startHermesRun(
+  config: HermesApiConfig,
+  task: CoordinatorTaskInput,
+  idempotencyKey: string
+): Promise<HermesAdmissionResult> {
+  const endpoint = hermesEndpoint(config.baseUrl, "/v1/runs");
+  if (!endpoint) return { kind: "rejected", httpStatus: 0, reason: "invalid_hermes_api_url" };
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + config.apiKey,
+        "content-type": "application/json",
+        accept: "application/json",
+        "idempotency-key": idempotencyKey
+      },
+      body: JSON.stringify(buildCoordinatorRunRequest(task)),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (response.status === 429 || response.status >= 500) {
+      return { kind: "retry", httpStatus: response.status };
+    }
+    if (response.status !== 202) {
+      return { kind: "rejected", httpStatus: response.status, reason: "hermes_run_admission_rejected" };
+    }
+    const payload: unknown = await response.json();
+    const run = parseHermesRunStart(payload);
+    if (!run) return { kind: "retry", httpStatus: response.status };
+    return {
+      kind: "accepted",
+      run,
+      replayed: response.headers.get("idempotency-replayed") === "true"
+    };
+  } catch {
+    // Retry with the same key: Hermes' Runs API durably deduplicates admission.
+    return { kind: "retry", httpStatus: 0 };
+  }
+}
+
+export async function getHermesRun(
+  config: HermesApiConfig,
+  runId: string
+): Promise<{ kind: "ok"; run: HermesRunStatus } | { kind: "retry"; httpStatus: number } | { kind: "rejected"; httpStatus: number }> {
+  if (!RUN_ID_PATTERN.test(runId)) return { kind: "rejected", httpStatus: 0 };
+  const endpoint = hermesEndpoint(config.baseUrl, "/v1/runs/" + encodeURIComponent(runId));
+  if (!endpoint) return { kind: "rejected", httpStatus: 0 };
+  try {
+    const response = await fetch(endpoint, {
+      headers: {
+        authorization: "Bearer " + config.apiKey,
+        accept: "application/json"
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (response.status === 429 || response.status >= 500) return { kind: "retry", httpStatus: response.status };
+    if (!response.ok) return { kind: "rejected", httpStatus: response.status };
+    const run = parseHermesRunStatus(await response.json());
+    if (!run || run.run_id !== runId) return { kind: "retry", httpStatus: response.status };
+    return { kind: "ok", run };
+  } catch {
+    return { kind: "retry", httpStatus: 0 };
+  }
+}
+
 export function parseHermesRunStart(value: unknown): HermesRunStart | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
