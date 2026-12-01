@@ -177,6 +177,9 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 async function dispatchQueuedTasks(env: Env): Promise<number> {
   await env.DB.batch([
     env.DB.prepare(
+      "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))"
+    ),
+    env.DB.prepare(
       "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts < max_attempts"
     ),
     env.DB.prepare(
