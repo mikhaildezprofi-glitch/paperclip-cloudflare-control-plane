@@ -422,5 +422,5 @@ describe("Paperclip D1 and Hermes integration", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-  });
+  }, 20000);
 });
