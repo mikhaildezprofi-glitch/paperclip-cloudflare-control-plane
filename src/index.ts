@@ -197,8 +197,8 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   let assigned = 0;
   for (const task of queued.results ?? []) {
     const agent = await env.DB.prepare(
-      "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' ORDER BY created_at ASC LIMIT 1"
-    ).bind(task.organization_id).first<{ id: string }>();
+      "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' AND role = ? ORDER BY created_at ASC LIMIT 1"
+    ).bind(task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").first<{ id: string }>();
     if (!agent) continue;
 
     const claim = await env.DB.prepare(
@@ -254,9 +254,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const body = await readJson(request);
     const organizationId = typeof body?.organization_id === "string" ? body.organization_id.trim() : "";
     const name = typeof body?.name === "string" ? body.name.trim() : "";
-    const role = typeof body?.role === "string" ? body.role.trim().slice(0, 60) : "worker";
+    const role = typeof body?.role === "string" ? body.role.trim() : "worker";
     const provider = typeof body?.provider === "string" ? body.provider.trim().slice(0, 40) : "external";
-    if (!organizationId || !name || name.length > 120) return json({ error: "invalid_agent_input" }, 400);
+    if (!organizationId || !name || name.length > 120 || !["coordinator", "worker"].includes(role)) {
+      return json({ error: "invalid_agent_input" }, 400);
+    }
     const id = makeId();
     const agentToken = makeAgentToken();
     const tokenHash = await sha256Hex(agentToken);
@@ -318,16 +320,16 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!agentId) return json({ error: "invalid_agent_id" }, 400);
 
     const task = await env.DB.prepare(
-      "SELECT id, organization_id, status, assigned_agent_id FROM tasks WHERE id = ?"
-    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null }>();
+      "SELECT id, organization_id, status, assigned_agent_id, task_depth FROM tasks WHERE id = ?"
+    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null; task_depth: number }>();
     if (!task) return json({ error: "task_not_found" }, 404);
     if (task.status !== "queued" || task.assigned_agent_id) {
       return json({ error: "task_not_assignable" }, 409);
     }
 
     const claim = await env.DB.prepare(
-      "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle'"
-    ).bind(agentId, task.organization_id).run();
+      "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle' AND role = ?"
+    ).bind(agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").run();
     if ((claim.meta?.changes ?? 0) !== 1) {
       return json({ error: "agent_not_available_for_organization" }, 409);
     }
