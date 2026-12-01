@@ -142,3 +142,12 @@ Restart/reload Hermes after changing this setting, then run the preflight. Do no
 - No model provider is called by this Worker. Gemini/Groq routing and free-quota enforcement remain separate future work.
 - The D1 migrations must be applied in order before deployment: `0001`, `0002`, `0003`, `0004`.
 - The Worker has not been deployed and no Cloudflare resources or secrets have been created by this change.
+
+
+## Hermes bridge implementation notes
+
+The Worker-side adapter uses Hermes' asynchronous Runs API. It sends a bounded task prompt with a stable per-task session and a deterministic `Idempotency-Key`, then polls the returned `run_id` on later Cron ticks. The Worker accepts only strict JSON plans containing at most ten bounded subtasks; malformed output is rejected rather than guessed.
+
+Migration `0005_coordinator_runs.sql` stores one run per task attempt and phase, with a unique request key and unique Hermes run ID. A partial unique index on `(parent_task_id, delegation_key)` prevents duplicate delegated tasks if a scheduler invocation is replayed.
+
+The Hermes API server can execute its enabled toolsets. The bridge must remain disabled unless the authenticated preflight confirms that only the explicitly permitted `memory` toolset is enabled. No Hermes request is made by this schema/protocol foundation alone.
