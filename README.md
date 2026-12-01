@@ -67,7 +67,7 @@ pnpm dev
 
 - `wrangler.jsonc` используется для локальной разработки.
 - `wrangler.test.jsonc` — отдельная конфигурация тестового Worker `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings. Выделенные тестовые ресурсы уже созданы и их ID внесены только в эту конфигурацию.
-- Команда `pnpm deploy` сначала выполняет pre-deploy guard, затем применяет миграции только к D1 binding `DB` тестовой конфигурации и только после этого разворачивает тестовый Worker.
+- Команда `pnpm run deploy` сначала выполняет pre-deploy guard, затем применяет миграции только к D1 binding `DB` тестовой конфигурации и только после этого разворачивает тестовый Worker.
 - Workers Builds должен слушать только ветку `feature/cloudflare-control-plane-foundation`; GitHub `main` не используется. Preview builds должны быть отключены.
 - Административный `HUB_ADMIN_TOKEN` добавляется после первого deploy как Cloudflare runtime Secret через Dashboard. Токен не хранится в GitHub или репозитории.
 - Ни Worker, ни миграции ещё не развёрнуты в Cloudflare. Подключение Workers Builds и первый deploy требуют отдельного подтверждения.
