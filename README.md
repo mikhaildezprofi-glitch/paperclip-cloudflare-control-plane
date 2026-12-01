@@ -43,6 +43,8 @@
 
 Подробный контракт и ограничения описаны в [`docs/hermes-agent-protocol.md`](docs/hermes-agent-protocol.md).
 
+Пример бесплатной модельной конфигурации Gemini → Groq (без платных fallback) и ограничения учёта квот: [`docs/free-model-routing.md`](docs/free-model-routing.md). Шаблон Hermes: [`config/hermes-free-models.example.yaml`](config/hermes-free-models.example.yaml).
+
 ## Локальная проверка
 
 Требуется Node.js 22+:
