@@ -94,7 +94,7 @@ Allowed statuses are `succeeded` and `failed`. A parent with unfinished child ta
 
 The administrator can run `GET /api/hermes/preflight` after setting the `HERMES_API_URL` and `HERMES_API_KEY` Worker secrets. The endpoint makes read-only calls to Hermes, verifies bearer-authenticated API access and Responses API support, and refuses readiness if any toolset is enabled. Missing credentials, non-HTTPS URLs, unknown response schemas, and network failures all fail closed.
 
-Before any model request is enabled, configure the Hermes API server with a dedicated bearer key and disable all toolsets for the coordinator profile. Hermes documents `agent.disabled_toolsets` as a global setting applied across gateway platforms. The control plane exposes an admin-only `GET /api/hermes/preflight` check: it requires HTTPS, authenticates to `/v1/capabilities` and `/v1/toolsets`, and refuses readiness if any toolset is enabled. The first coordinator phase is planning only and does not need terminal, file, browser, or other tools.
+Before any model request is enabled, configure the Hermes API server with a dedicated bearer key and disable all toolsets for the coordinator profile. Hermes documents `agent.disabled_toolsets` as a global setting applied across gateway platforms. The control plane exposes an admin-only `GET /api/hermes/preflight` check: it requires HTTPS, authenticates to `/v1/capabilities` and `/v1/toolsets`, and refuses readiness if any toolset is enabled. The first coordinator phase is planning only. The preflight allows only the `memory` toolset; every other enabled toolset blocks integration.
 
 Example `~/.hermes/config.yaml` fragment:
 
@@ -125,9 +125,15 @@ agent:
     - search
     - x_search
     - vision
+    - safe
+    - session_search
+    - skills
+    - todo
+    - clarify
+    - context_engine
 ```
 
-Restart/reload Hermes after changing this setting, then run the preflight. Do not expose the Hermes API port publicly; use a private network or authenticated HTTPS tunnel. The Hermes API server can execute powerful tools when they are enabled.
+Keep only `memory` enabled if persistent Hermes memory is desired; disable every other toolset. Restart/reload Hermes after changing this setting, then run the preflight. Do not expose the Hermes API port publicly; use a private network or authenticated HTTPS tunnel. The Hermes API server can execute powerful tools when they are enabled.
 
 ## Important current limitations
 
