@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>Paperclip Control Plane</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#131e30;--panel2:#1a2940;--line:#263750;--text:#edf3fb;--muted:#9aabc2;--accent:#78a9ff;--green:#73d6ae;--red:#ff8f8f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header{padding:22px max(18px,calc((100vw - 1050px)/2));border-bottom:1px solid var(--line);background:#101827}
+h1{font-size:21px;margin:0}header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+main{max-width:1050px;margin:auto;padding:18px;display:grid;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+h2{font-size:16px;margin:0 0 12px}.muted{color:var(--muted)}.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+input,select,textarea,button{font:inherit;border-radius:9px;border:1px solid var(--line);padding:11px;background:var(--panel2);color:var(--text);min-width:0}
+input,select,textarea{width:100%}textarea{min-height:75px;resize:vertical}button{background:#244574;border-color:#315f9a;cursor:pointer;font-weight:600}button.secondary{background:var(--panel2);border-color:var(--line)}
+button:disabled{opacity:.5;cursor:not-allowed}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.field{display:grid;gap:5px;flex:1;min-width:150px}.field label{font-size:12px;color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{background:var(--panel2);border-radius:10px;padding:12px}.stat strong{font-size:23px;display:block}.stat span{font-size:12px;color:var(--muted)}
+.tabs{display:flex;gap:8px;overflow:auto}.tabs button{white-space:nowrap}.tabs button.active{background:#315f9a}
+.list{display:grid;gap:8px}.item{padding:11px;border:1px solid var(--line);border-radius:10px;background:#111b2b}.item strong{display:block}.item small{color:var(--muted)}
+.status{display:inline-block;padding:2px 8px;border-radius:20px;background:#263750;color:#c5d8f4;font-size:11px}
+.notice{color:var(--muted);font-size:13px}.error{color:var(--red)}.success{color:var(--green)}
+[hidden]{display:none!important}
+@media(max-width:680px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}main{padding:12px}.panel{padding:13px}}
+</style>
+</head>
+<body>
+<header><h1>Paperclip Control Plane</h1><p>Облачная диспетчерская · ранняя версия</p></header>
+<main>
+<section class="panel" id="auth">
+<h2>Подключение администратора</h2>
+<div class="row"><div class="field"><label for="token">Токен доступа</label><input id="token" type="password" autocomplete="off" placeholder="HUB_ADMIN_TOKEN"></div><button id="connect">Подключить</button></div>
+<p class="notice">Токен хранится только в памяти этой вкладки и не отправляется никуда, кроме вашего Worker API.</p>
+<div id="authMsg" class="notice" role="status"></div>
+</section>
+<div id="app" hidden>
+<section class="stats">
+<div class="stat"><strong id="orgCount">0</strong><span>Организаций</span></div>
+<div class="stat"><strong id="agentCount">0</strong><span>Агентов</span></div>
+<div class="stat"><strong id="taskCount">0</strong><span>Задач</span></div>
+</section>
+<nav class="tabs">
+<button class="active" data-tab="tasks">Задачи</button><button class="secondary" data-tab="orgs">Организации</button><button class="secondary" data-tab="agents">Агенты</button><button class="secondary" data-tab="events">Журнал</button>
+</nav>
+<section class="panel" id="tab-tasks">
+<h2>Новая задача</h2>
+<form id="taskForm" class="grid">
+<div class="field"><label for="taskOrg">Организация</label><select id="taskOrg" required></select></div>
+<div class="field"><label for="taskTitle">Название</label><input id="taskTitle" maxlength="200" required placeholder="Например, проверить сборщик"></div>
+<div class="field"><label for="priority">Приоритет</label><select id="priority"><option value="3">Обычный</option><option value="1">Критический</option><option value="2">Высокий</option><option value="4">Низкий</option><option value="5">Минимальный</option></select></div>
+<div class="field" style="grid-column:1/-1"><label for="taskDescription">Описание</label><textarea id="taskDescription" maxlength="10000" placeholder="Что требуется выполнить"></textarea></div>
+<div><button type="submit">Создать задачу</button></div>
+</form>
+<p id="taskMsg" class="notice" role="status"></p><h2>Последние задачи</h2><div id="tasks" class="list"></div>
+</section>
+<section class="panel" id="tab-orgs" hidden>
+<h2>Организации</h2><form id="orgForm" class="row"><div class="field"><label for="orgName">Название организации</label><input id="orgName" maxlength="120" required placeholder="Главная организация"></div><button>Добавить</button></form>
+<p id="orgMsg" class="notice" role="status"></p><div id="orgs" class="list"></div>
+</section>
+<section class="panel" id="tab-agents" hidden>
+<h2>Регистрация агента</h2><form id="agentForm" class="grid">
+<div class="field"><label for="agentOrg">Организация</label><select id="agentOrg" required></select></div>
+<div class="field"><label for="agentName">Имя агента</label><input id="agentName" maxlength="120" required placeholder="Hermes"></div>
+<div class="field"><label for="agentRole">Роль</label><input id="agentRole" maxlength="60" value="coordinator"></div>
+<div class="field"><label for="agentProvider">Провайдер</label><select id="agentProvider"><option value="hermes">Hermes</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="external">Внешний агент</option></select></div>
+<div><button>Добавить агента</button></div></form><p id="agentMsg" class="notice" role="status"></p><div id="agents" class="list"></div>
+</section>
+<section class="panel" id="tab-events" hidden><h2>Журнал событий</h2><div id="events" class="list"></div></section>
+<p class="notice">Версия 0.1 · выполнение задач и подключение модельных провайдеров пока не активированы.</p>
+</div>
+</main>
+<script>
+(() => {
+ let token = "";
+ const $ = (id) => document.getElementById(id);
+ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+ async function api(path, options={}) {
+   const response = await fetch(path, {...options, headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(options.headers||{})}});
+   const data = await response.json().catch(()=>({}));
+   if (!response.ok) throw new Error(data.error || "HTTP "+response.status);
+   return data;
+ }
+ function msg(id,text,kind="notice"){ $(id).textContent=text; $(id).className=kind; }
+ function renderList(id,items,mapper,empty){ $(id).innerHTML=items.length?items.map(mapper).join(""):'<p class="notice">'+empty+'</p>'; }
+ async function refresh(){
+   const [o,a,t,e]=await Promise.all([api("/api/organizations"),api("/api/agents"),api("/api/tasks"),api("/api/events")]);
+   const orgs=o.organizations||[], agents=a.agents||[], tasks=t.tasks||[], events=e.events||[];
+   $("orgCount").textContent=orgs.length;$("agentCount").textContent=agents.length;$("taskCount").textContent=tasks.length;
+   for(const id of ["taskOrg","agentOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
+   renderList("orgs",orgs,x=>'<div class="item"><strong>'+esc(x.name)+'</strong><small>'+esc(x.id)+'</small></div>',"Организаций пока нет");
+   renderList("agents",agents,x=>'<div class="item"><strong>'+esc(x.name)+' <span class="status">'+esc(x.status)+'</span></strong><small>'+esc(x.role)+' · '+esc(x.provider)+'</small></div>',"Агенты ещё не зарегистрированы");
+   renderList("tasks",tasks,x=>'<div class="item"><strong>'+esc(x.title)+' <span class="status">'+esc(x.status)+'</span></strong><small>Приоритет '+esc(x.priority)+' · '+esc(x.created_at)+'</small><p>'+esc(x.description)+'</p></div>',"Задач пока нет");
+   renderList("events",events,x=>'<div class="item"><strong>'+esc(x.task_title)+' · '+esc(x.event_type)+'</strong><small>'+esc(x.created_at)+'</small><p>'+esc(x.message)+'</p></div>',"Событий пока нет");
+ }
+ $("connect").addEventListener("click",async()=>{
+   token=$("token").value.trim(); if(!token){msg("authMsg","Введите токен администратора","error");return;}
+   try{await refresh();$("auth").hidden=true;$("app").hidden=false;}
+   catch(e){token="";msg("authMsg","Не удалось подключиться: "+e.message,"error");}
+ });
+ document.querySelectorAll("[data-tab]").forEach(button=>button.addEventListener("click",()=>{
+   document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("active",b===button);b.classList.toggle("secondary",b!==button);});
+   ["tasks","orgs","agents","events"].forEach(name=>$("tab-"+name).hidden=name!==button.dataset.tab);
+ }));
+ $("orgForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/organizations",{method:"POST",body:JSON.stringify({name:$("orgName").value})});$("orgName").value="";await refresh();msg("orgMsg","Организация добавлена","success");}catch(e){msg("orgMsg",e.message,"error");}});
+ $("agentForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/agents",{method:"POST",body:JSON.stringify({organization_id:$("agentOrg").value,name:$("agentName").value,role:$("agentRole").value,provider:$("agentProvider").value})});$("agentName").value="";await refresh();msg("agentMsg","Агент зарегистрирован","success");}catch(e){msg("agentMsg",e.message,"error");}});
+ $("taskForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:$("taskOrg").value,title:$("taskTitle").value,description:$("taskDescription").value,priority:Number($("priority").value)})});$("taskTitle").value="";$("taskDescription").value="";await refresh();msg("taskMsg","Задача создана","success");}catch(e){msg("taskMsg",e.message,"error");}});
+})();
+</script>
+</body></html>
