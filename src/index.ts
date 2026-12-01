@@ -226,12 +226,14 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   return assigned;
 }
 
+const HERMES_ALLOWED_TOOLSETS = new Set(["memory"]);
 const HERMES_FORBIDDEN_TOOLSETS = new Set([
   "terminal", "file", "browser", "code_execution", "computer_use",
   "coding", "debugging", "delegation", "cronjob", "discord",
   "discord_admin", "desktop_ui", "project", "catalog", "kanban",
   "connections", "image_gen", "video_gen", "video", "tts", "web",
-  "search", "x_search", "vision"
+  "search", "x_search", "vision", "safe", "session_search", "skills",
+  "todo", "clarify", "context_engine"
 ]);
 
 async function checkHermesSafety(env: Env): Promise<Response> {
@@ -288,13 +290,14 @@ async function checkHermesSafety(env: Env): Promise<Response> {
       .filter(item => (item as JsonRecord).enabled === true)
       .map(item => String((item as JsonRecord).name));
     const forbiddenEnabled = enabled.filter(name => HERMES_FORBIDDEN_TOOLSETS.has(name));
-    if (enabled.length > 0) {
+    const unsafeEnabled = enabled.filter(name => !HERMES_ALLOWED_TOOLSETS.has(name));
+    if (unsafeEnabled.length > 0) {
       return json({
         ready: false,
         configured: true,
         reason: "hermes_toolsets_must_be_disabled_for_coordinator",
         enabled_toolsets: enabled,
-        forbidden_toolsets: forbiddenEnabled
+        forbidden_toolsets: forbiddenEnabled.length ? forbiddenEnabled : unsafeEnabled
       }, 409);
     }
 
@@ -303,7 +306,7 @@ async function checkHermesSafety(env: Env): Promise<Response> {
       configured: true,
       platform: "hermes-agent",
       model: typeof capabilityRecord.model === "string" ? capabilityRecord.model : null,
-      enabled_toolsets: []
+      enabled_toolsets: enabled
     });
   } catch {
     return json({ ready: false, configured: true, reason: "hermes_preflight_request_failed" }, 503);
