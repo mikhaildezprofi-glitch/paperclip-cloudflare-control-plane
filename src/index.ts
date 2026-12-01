@@ -166,7 +166,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1 FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
       ).bind(id, title, description, priority, parent.id, agent.id),
       env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана координатором' FROM tasks WHERE id = ? AND parent_task_id = ?"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана координатором' FROM tasks WHERE id = ? AND parent_task_id = ?"
       ).bind(makeId(), id, parent.id)
     ]);
     if ((created[0]?.meta?.changes ?? 0) !== 1) return json({ error: "subtask_limit_or_parent_state_conflict" }, 409);
@@ -212,7 +212,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agent.id, agent.id),
       env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
       ).bind(makeId(), outcome, summary || ("Агент завершил задачу: " + outcome), completeMatch[1], outcome)
     ]);
     if ((completion[0]?.meta?.changes ?? 0) !== 1) {
@@ -236,16 +236,16 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
       "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))) AND status IN ('queued', 'running')"
     ),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Дочерняя задача отменена после истечения lease родителя' FROM tasks WHERE status = 'cancelled' AND (parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))) AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Дочерняя задача отменена после истечения lease родителя' FROM tasks WHERE status = 'cancelled' AND (parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))) AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')"
     ),
     env.DB.prepare(
       "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts < max_attempts"
     ),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'requeued', 'Lease истекла; задача возвращена в очередь, попытка ' || attempts FROM tasks WHERE status = 'queued' AND attempts > 0 AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'requeued' AND task_events.message = 'Lease истекла; задача возвращена в очередь, попытка ' || tasks.attempts)"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'requeued', 'Lease истекла; задача возвращена в очередь, попытка ' || attempts FROM tasks WHERE status = 'queued' AND attempts > 0 AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'requeued' AND task_events.message = 'Lease истекла; задача возвращена в очередь, попытка ' || tasks.attempts)"
     ),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'failed', 'Lease истекла; исчерпан лимит попыток (' || attempts || ')' FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'failed' AND task_events.message = 'Lease истекла; исчерпан лимит попыток (' || tasks.attempts || ')')"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'failed', 'Lease истекла; исчерпан лимит попыток (' || attempts || ')' FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'failed' AND task_events.message = 'Lease истекла; исчерпан лимит попыток (' || tasks.attempts || ')')"
     ),
     env.DB.prepare(
       "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts"
@@ -274,7 +274,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
         "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working') AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
       ).bind(agent.id, task.id, agent.id, agent.id, task.id),
       env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
       ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id),
       env.DB.prepare(
         "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
@@ -450,7 +450,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "INSERT INTO tasks (id, organization_id, title, description, priority) VALUES (?, ?, ?, ?, ?)"
         ).bind(id, organizationId, title, description, priority),
         env.DB.prepare(
-          "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+          "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
         ).bind(makeId(), id, "created", "Задача создана")
       ]);
     } catch {
@@ -488,7 +488,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?))"
       ).bind(agentId, task.id, agentId, agentId, task.id),
       env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
       ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId),
       env.DB.prepare(
         "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
@@ -524,10 +524,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
         ).bind(task.id),
         env.DB.prepare(
-          "INSERT INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Задача отменена вместе с родительской задачей' FROM tasks WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
+          "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Задача отменена вместе с родительской задачей' FROM tasks WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
         ).bind(task.id, task.id, task.id),
         env.DB.prepare(
-          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'cancelled', 'Задача отменена администратором' FROM tasks WHERE id = ? AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
+          "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'cancelled', 'Задача отменена администратором' FROM tasks WHERE id = ? AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
         ).bind(makeId(), task.id, task.id),
         env.DB.prepare(
           "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
@@ -545,7 +545,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(task.assigned_agent_id ?? "", task.assigned_agent_id ?? ""),
       env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
       ).bind(makeId(), outcome, "Задача завершена: " + outcome, task.id, outcome)
     ]);
     if ((completion[0]?.meta?.changes ?? 0) !== 1) {
@@ -604,7 +604,7 @@ async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: Coor
       "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
     ).bind(makeId(), task.id, "Hermes coordinator остановил задачу: " + reason.slice(0, 500), run.id, owner),
     env.DB.prepare(
       "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'failed' AND lease_owner = ?"
@@ -631,7 +631,7 @@ async function finishCoordinatorRun(
       "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
     ).bind(makeId(), task.id, outcome, summary.slice(0, 5000), run.id, owner),
     env.DB.prepare(
       "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'completed' AND lease_owner = ?"
@@ -648,7 +648,7 @@ async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow):
       "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
     ).bind(task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', 'Достигнут дневной лимит Hermes: 20 запусков UTC')"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', 'Достигнут дневной лимит Hermes: 20 запусков UTC')"
     ).bind(makeId(), task.id)
   ]);
 }
@@ -787,14 +787,14 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
           "INSERT OR IGNORE INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth, delegation_key) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1, ? FROM tasks WHERE id = ? AND status = 'running' AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10 AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
         ).bind(childId, child.title, child.description, child.priority, delegationKey, task.id, run.id, owner));
         statements.push(env.DB.prepare(
-          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана Hermes' FROM tasks WHERE parent_task_id = ? AND delegation_key = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+          "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана Hermes' FROM tasks WHERE parent_task_id = ? AND delegation_key = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
         ).bind(makeId(), task.id, delegationKey, run.id, owner));
       }
       statements.push(env.DB.prepare(
         "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
       ).bind(remoteRun.output.slice(0, 20000), JSON.stringify(plan), run.id, owner));
       statements.push(env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'planned', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'planned', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
       ).bind(makeId(), task.id, "Hermes подготовил план: " + plan.subtasks.length + " подзадач", run.id, owner));
       statements.push(env.DB.prepare(
         "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'completed' AND lease_owner = ?"
