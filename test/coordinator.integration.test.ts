@@ -417,7 +417,9 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(expiredRunId, expiredParentId, "expired-parent-run-key")
       ]);
 
+      console.log("EXPIRED_PARENT_TEST: before runCron");
       await runCron();
+      console.log("EXPIRED_PARENT_TEST: after runCron");
       const recoveredParent = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
       ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
