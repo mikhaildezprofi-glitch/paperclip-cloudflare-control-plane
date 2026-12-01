@@ -23,6 +23,8 @@ const config = readConfig(configPath);
 const baseConfig = readConfig(resolve(root, "wrangler.jsonc"));
 
 if (!config.name?.endsWith("-test")) fail("only a Worker whose name ends with '-test' may be deployed by this script");
+if (config.workers_dev !== true) fail("test Worker must use workers.dev; custom routes/domains are not allowed");
+if (config.routes !== undefined || config.custom_domains !== undefined) fail("test Worker must not declare custom routes or domains");
 if (config.vars?.APP_ENV !== "test") fail("APP_ENV must be exactly 'test'");
 if (!config.main || !existsSync(resolve(root, config.main))) fail("Worker entrypoint does not exist");
 if (!config.assets?.directory || !existsSync(resolve(root, config.assets.directory, "index.html"))) {
