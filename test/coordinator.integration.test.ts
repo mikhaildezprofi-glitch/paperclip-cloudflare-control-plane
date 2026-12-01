@@ -307,6 +307,70 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
       expect(releasedWorker?.status).toBe("idle");
 
+      // Administrative cancellation cascades through active and queued descendants.
+      const cancelOrgResponse = await api("/api/organizations", "POST", { name: "Cancellation Cascade Org" });
+      const cancelOrgPayload = await cancelOrgResponse.json() as { organization: { id: string } };
+      const cancelCoordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: cancelOrgPayload.organization.id,
+        name: "Cancellation Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const cancelCoordinatorPayload = await cancelCoordinatorResponse.json() as { agent: { id: string } };
+      const cancelWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: cancelOrgPayload.organization.id,
+        name: "Cancellation Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const cancelWorkerPayload = await cancelWorkerResponse.json() as { agent: { id: string } };
+      const cancelParentId = crypto.randomUUID();
+      const cancelChildId = crypto.randomUUID();
+      const cancelGrandchildId = crypto.randomUUID();
+      const cancelRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(cancelCoordinatorPayload.agent.id),
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(cancelWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Cancellation parent', '', 2, 'running', ?, 0, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(cancelParentId, cancelOrgPayload.organization.id, cancelCoordinatorPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Cancellation child', '', 2, 'running', ?, ?, 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(cancelChildId, cancelOrgPayload.organization.id, cancelWorkerPayload.agent.id, cancelParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Cancellation grandchild', '', 2, 'queued', ?, 2)"
+        ).bind(cancelGrandchildId, cancelOrgPayload.organization.id, cancelChildId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, lease_owner, lease_expires_at) VALUES (?, ?, 1, 'plan', ?, 'running', 'cancel-test-owner', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))"
+        ).bind(cancelRunId, cancelParentId, "cancel-test-request-key")
+      ]);
+
+      const cancelResponse = await api("/api/tasks/" + cancelParentId + "/finish", "POST", { status: "cancelled" });
+      expect(cancelResponse.status).toBe(200);
+      expect(await cancelResponse.json()).toMatchObject({
+        finished: true,
+        task_id: cancelParentId,
+        status: "cancelled",
+        descendants_cancelled: 2
+      });
+      const cancelledTree = await env.DB.prepare(
+        "SELECT id, status FROM tasks WHERE id IN (?, ?, ?) ORDER BY task_depth"
+      ).bind(cancelParentId, cancelChildId, cancelGrandchildId).all<{ id: string; status: string }>();
+      expect(cancelledTree.results).toHaveLength(3);
+      expect(cancelledTree.results?.every(item => item.status === "cancelled")).toBe(true);
+      const cancelledRun = await env.DB.prepare(
+        "SELECT status, lease_owner, lease_expires_at FROM coordinator_runs WHERE id = ?"
+      ).bind(cancelRunId).first<{ status: string; lease_owner: string | null; lease_expires_at: string | null }>();
+      expect(cancelledRun).toMatchObject({ status: "cancelled", lease_owner: null, lease_expires_at: null });
+      const cancellationAgents = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id IN (?, ?) ORDER BY id"
+      ).bind(cancelCoordinatorPayload.agent.id, cancelWorkerPayload.agent.id).all<{ status: string }>();
+      expect(cancellationAgents.results?.every(item => item.status === "idle")).toBe(true);
+      const cancellationEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
+      ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
+      expect(cancellationEvents?.total).toBe(3);
+
       // Concurrent manual assignment must not let one agent own two active tasks.
       const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
       const raceOrgPayload = await raceOrgResponse.json() as { organization: { id: string } };
