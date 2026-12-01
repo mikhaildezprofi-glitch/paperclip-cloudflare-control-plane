@@ -516,20 +516,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: "invalid_task_outcome" }, 400);
     }
     const task = await env.DB.prepare(
-      "SELECT id, assigned_agent_id FROM tasks WHERE id = ? AND status = 'running'"
+      "SELECT id, assigned_agent_id, status FROM tasks WHERE id = ? AND status IN ('queued', 'running')"
     ).bind(finishMatch[1]).first<{ id: string; assigned_agent_id: string | null }>();
     if (!task) return json({ error: "running_task_not_found" }, 404);
 
     if (outcome === "cancelled") {
       const cancellation = await env.DB.batch([
         env.DB.prepare(
-          "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('submitting', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running')"
+          "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('submitting', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status IN ('queued', 'running'))"
         ).bind(task.id, task.id, task.id, task.id),
         env.DB.prepare(
-          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running')"
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status IN ('queued', 'running'))"
         ).bind(task.id, task.id, task.id),
         env.DB.prepare(
-          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status IN ('queued', 'running')"
         ).bind(task.id),
         env.DB.prepare(
           "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Задача отменена вместе с родительской задачей' FROM tasks WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled') AND EXISTS (SELECT 1 FROM tasks AS parent WHERE parent.id = ? AND parent.status = 'cancelled')"
