@@ -1,5 +1,7 @@
 name: CI
 on:
+  push:
+    branches: ["feature/**"]
   pull_request:
     branches: [main]
 permissions:
@@ -12,7 +14,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Enable pnpm
-        run: corepack enable
+      - name: Activate pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.24.0 --activate
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm run check
