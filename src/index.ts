@@ -112,6 +112,41 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   return json({ error: "not_found" }, 404);
 }
 
+async function dispatchQueuedTasks(env: Env): Promise<number> {
+  const queued = await env.DB.prepare(
+    "SELECT id, organization_id FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 10"
+  ).all<{ id: string; organization_id: string }>();
+
+  let assigned = 0;
+  for (const task of queued.results ?? []) {
+    const agent = await env.DB.prepare(
+      "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' ORDER BY created_at ASC LIMIT 1"
+    ).bind(task.organization_id).first<{ id: string }>();
+    if (!agent) continue;
+
+    const claim = await env.DB.prepare(
+      "UPDATE agents SET status = 'working' WHERE id = ? AND status = 'idle'"
+    ).bind(agent.id).run();
+    if ((claim.meta?.changes ?? 0) !== 1) continue;
+
+    const update = await env.DB.prepare(
+      "UPDATE tasks SET assigned_agent_id = ?, status = 'running', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+    ).bind(agent.id, task.id).run();
+    if ((update.meta?.changes ?? 0) !== 1) {
+      await env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
+      ).bind(agent.id).run();
+      continue;
+    }
+
+    await env.DB.prepare(
+      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+    ).bind(makeId(), task.id, "assigned", "Планировщик назначил задачу агенту " + agent.id).run();
+    assigned += 1;
+  }
+  return assigned;
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
@@ -273,6 +308,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 }
 
 export default {
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(dispatchQueuedTasks(env));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
