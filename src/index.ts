@@ -526,17 +526,20 @@ async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Pr
 async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: CoordinatorRunRow, owner: string, reason: string): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE coordinator_runs SET status = 'failed', last_error = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+      "UPDATE coordinator_runs SET status = 'failed', last_error = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status IN ('submitting', 'running')"
     ).bind(reason.slice(0, 1000), run.id, owner),
     env.DB.prepare(
-      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
-    ).bind(task.id, task.attempts),
+      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+    ).bind(task.id, task.attempts, run.id, owner),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
-    ).bind(task.assigned_agent_id),
+      "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+    ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', ?)"
-    ).bind(makeId(), task.id, "Hermes coordinator остановил задачу: " + reason.slice(0, 500))
+      "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+    ).bind(makeId(), task.id, "Hermes coordinator остановил задачу: " + reason.slice(0, 500), run.id, owner),
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'failed' AND lease_owner = ?"
+    ).bind(run.id, owner)
   ]);
 }
 
@@ -550,17 +553,20 @@ async function finishCoordinatorRun(
 ): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
     ).bind(summary, JSON.stringify({ summary, outcome }), run.id, owner),
     env.DB.prepare(
-      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
-    ).bind(outcome, task.id, task.attempts),
+      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
+    ).bind(outcome, task.id, task.attempts, run.id, owner),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
-    ).bind(task.assigned_agent_id),
+      "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+    ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
-    ).bind(makeId(), task.id, outcome, summary.slice(0, 5000))
+      "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
+    ).bind(makeId(), task.id, outcome, summary.slice(0, 5000), run.id, owner),
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'completed' AND lease_owner = ?"
+    ).bind(run.id, owner)
   ]);
 }
 
@@ -582,7 +588,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
   if (!env.HERMES_API_URL || !env.HERMES_API_KEY) return false;
 
   const candidates = await env.DB.prepare(
-    "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.attempts, t.assigned_agent_id FROM tasks t JOIN agents a ON a.id = t.assigned_agent_id WHERE t.status = 'running' AND t.task_depth = 0 AND a.role = 'coordinator' ORDER BY t.updated_at ASC LIMIT 10"
+    "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.attempts, t.assigned_agent_id FROM tasks t JOIN agents a ON a.id = t.assigned_agent_id WHERE t.status = 'running' AND t.task_depth = 0 AND t.lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND a.role = 'coordinator' ORDER BY t.updated_at ASC LIMIT 10"
   ).all<CoordinatorTaskRow>();
   const tasks = candidates.results ?? [];
   if (tasks.length === 0) return false;
@@ -635,14 +641,14 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
     const owner = makeId();
     const claimed = await env.DB.prepare(
-      "UPDATE coordinator_runs SET lease_owner = ?, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND (lease_expires_at IS NULL OR lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+      "UPDATE coordinator_runs SET lease_owner = ?, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status IN ('submitting', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND EXISTS (SELECT 1 FROM tasks WHERE id = coordinator_runs.task_id AND status = 'running' AND attempts = coordinator_runs.task_attempt AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
     ).bind(owner, run.id).run();
     if ((claimed.meta?.changes ?? 0) !== 1) continue;
 
     await env.DB.batch([
       env.DB.prepare(
-        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
-      ).bind(task.id, task.attempts),
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+      ).bind(task.id, task.attempts, run.id, owner),
       env.DB.prepare(
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
       ).bind(task.assigned_agent_id)
@@ -705,18 +711,21 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         const childId = makeId();
         const delegationKey = "hermes-plan-" + task.attempts + "-" + index;
         statements.push(env.DB.prepare(
-          "INSERT OR IGNORE INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth, delegation_key) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1, ? FROM tasks WHERE id = ? AND status = 'running' AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
-        ).bind(childId, child.title, child.description, child.priority, delegationKey, task.id));
+          "INSERT OR IGNORE INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth, delegation_key) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1, ? FROM tasks WHERE id = ? AND status = 'running' AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10 AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+        ).bind(childId, child.title, child.description, child.priority, delegationKey, task.id, run.id, owner));
         statements.push(env.DB.prepare(
-          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана Hermes' FROM tasks WHERE parent_task_id = ? AND delegation_key = ?"
-        ).bind(makeId(), task.id, delegationKey));
+          "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Подзадача создана Hermes' FROM tasks WHERE parent_task_id = ? AND delegation_key = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+        ).bind(makeId(), task.id, delegationKey, run.id, owner));
       }
       statements.push(env.DB.prepare(
-        "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+        "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
       ).bind(remoteRun.output.slice(0, 20000), JSON.stringify(plan), run.id, owner));
       statements.push(env.DB.prepare(
-        "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'planned', ?)"
-      ).bind(makeId(), task.id, "Hermes подготовил план: " + plan.subtasks.length + " подзадач"));
+        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'planned', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
+      ).bind(makeId(), task.id, "Hermes подготовил план: " + plan.subtasks.length + " подзадач", run.id, owner));
+      statements.push(env.DB.prepare(
+        "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'completed' AND lease_owner = ?"
+      ).bind(run.id, owner));
       await env.DB.batch(statements);
       return true;
     }
