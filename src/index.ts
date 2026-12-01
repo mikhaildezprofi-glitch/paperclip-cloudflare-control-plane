@@ -645,14 +645,18 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
     ).bind(owner, run.id).run();
     if ((claimed.meta?.changes ?? 0) !== 1) continue;
 
-    await env.DB.batch([
+    const leaseRefresh = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
       ).bind(task.id, task.attempts, run.id, owner),
       env.DB.prepare(
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
       ).bind(task.assigned_agent_id)
     ]);
+    if ((leaseRefresh[0]?.meta?.changes ?? 0) !== 1) {
+      await releaseCoordinatorRun(env, run.id, owner);
+      continue;
+    }
 
     const config = { baseUrl: env.HERMES_API_URL, apiKey: env.HERMES_API_KEY };
     if (!run.hermes_run_id) {
@@ -675,7 +679,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         return true;
       }
       await env.DB.prepare(
-        "UPDATE coordinator_runs SET hermes_run_id = ?, status = 'running', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ?"
+        "UPDATE coordinator_runs SET hermes_run_id = ?, status = 'running', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'submitting'"
       ).bind(admission.run.run_id, run.id, owner).run();
       return true;
     }
