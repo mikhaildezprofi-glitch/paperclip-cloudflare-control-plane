@@ -379,6 +379,74 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
       expect(cancellationEvents?.total).toBe(3);
 
+      // Expired coordinator lease cancels its task tree, releases workers, and retries the parent.
+      const expiredParentOrgResponse = await api("/api/organizations", "POST", { name: "Expired Coordinator Recovery Org" });
+      const expiredParentOrgPayload = await expiredParentOrgResponse.json() as { organization: { id: string } };
+      const expiredCoordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: expiredParentOrgPayload.organization.id,
+        name: "Expired Parent Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const expiredCoordinatorPayload = await expiredCoordinatorResponse.json() as { agent: { id: string } };
+      const expiredWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: expiredParentOrgPayload.organization.id,
+        name: "Expired Parent Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const expiredWorkerPayload = await expiredWorkerResponse.json() as { agent: { id: string } };
+      const expiredParentId = crypto.randomUUID();
+      const expiredChildId = crypto.randomUUID();
+      const expiredGrandchildId = crypto.randomUUID();
+      const expiredRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(expiredCoordinatorPayload.agent.id),
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(expiredWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired coordinator parent', '', 1, 'running', ?, 0, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(expiredParentId, expiredParentOrgPayload.organization.id, expiredCoordinatorPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Expired coordinator child', '', 2, 'running', ?, ?, 1, 1, '2000-01-01T00:00:00.000Z')"
+        ).bind(expiredChildId, expiredParentOrgPayload.organization.id, expiredWorkerPayload.agent.id, expiredParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Expired coordinator grandchild', '', 2, 'queued', ?, 2)"
+        ).bind(expiredGrandchildId, expiredParentOrgPayload.organization.id, expiredChildId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, lease_owner, lease_expires_at) VALUES (?, ?, 1, 'plan', ?, 'running', 'expired-parent-owner', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))"
+        ).bind(expiredRunId, expiredParentId, "expired-parent-run-key")
+      ]);
+
+      await runCron();
+      const recoveredParent = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+      expect(recoveredParent).toMatchObject({
+        status: "running",
+        assigned_agent_id: expiredCoordinatorPayload.agent.id,
+        attempts: 2
+      });
+      const expiredDescendants = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id IN (?, ?) ORDER BY task_depth"
+      ).bind(expiredChildId, expiredGrandchildId).all<{ status: string }>();
+      expect(expiredDescendants.results?.every(item => item.status === "cancelled")).toBe(true);
+      const expiredRun = await env.DB.prepare(
+        "SELECT status, lease_owner FROM coordinator_runs WHERE id = ?"
+      ).bind(expiredRunId).first<{ status: string; lease_owner: string | null }>();
+      expect(expiredRun).toMatchObject({ status: "cancelled", lease_owner: null });
+      const expiredWorkerState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(expiredWorkerPayload.agent.id).first<{ status: string }>();
+      expect(expiredWorkerState?.status).toBe("idle");
+      const expiredChildEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?) AND event_type = 'cancelled'"
+      ).bind(expiredChildId, expiredGrandchildId).first<{ total: number }>();
+      expect(expiredChildEvents?.total).toBe(2);
+      const expiredParentRetryEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued'"
+      ).bind(expiredParentId).first<{ total: number }>();
+      expect(expiredParentRetryEvent?.total).toBe(1);
+
       // Concurrent manual assignment must not let one agent own two active tasks.
       const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
       const raceOrgPayload = await raceOrgResponse.json() as { organization: { id: string } };
