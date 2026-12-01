@@ -1,6 +1,6 @@
 # Hermes Coordinator HTTP Protocol
 
-This document defines the narrow HTTP boundary for a Hermes coordinator. The coordinator receives one parent task, may create bounded child tasks, observes their status, and reports the parent result. It never receives the administrative token.
+This document defines the narrow HTTP boundary for a Hermes coordinator. The coordinator receives one parent task, may create bounded child tasks, observes their status, and reports the parent result. It never receives the administrative token. Root tasks are routed only to `coordinator` agents; child tasks are routed only to `worker` agents.
 
 ## Provisioning
 
@@ -91,6 +91,8 @@ Allowed statuses are `succeeded` and `failed`. A parent with unfinished child ta
 - A task that exhausts its attempts is marked `failed`.
 
 ## Hermes API safety preflight
+
+The administrator can run `GET /api/hermes/preflight` after setting the `HERMES_API_URL` and `HERMES_API_KEY` Worker secrets. The endpoint makes read-only calls to Hermes, verifies bearer-authenticated API access and Responses API support, and refuses readiness if any toolset is enabled. Missing credentials, non-HTTPS URLs, unknown response schemas, and network failures all fail closed.
 
 Before any model request is enabled, configure the Hermes API server with a dedicated bearer key and disable all toolsets for the coordinator profile. Hermes documents `agent.disabled_toolsets` as a global setting applied across gateway platforms. The control plane exposes an admin-only `GET /api/hermes/preflight` check: it requires HTTPS, authenticates to `/v1/capabilities` and `/v1/toolsets`, and refuses readiness if any toolset is enabled. The first coordinator phase is planning only and does not need terminal, file, browser, or other tools.
 
