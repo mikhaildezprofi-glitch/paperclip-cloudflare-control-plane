@@ -22,15 +22,28 @@ export interface Env {
 
 type JsonRecord = Record<string, unknown>;
 
+function secureResponse(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("strict-transport-security", "max-age=15552000");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
+
 function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+  return secureResponse(new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff"
+      "cache-control": "no-store"
     }
-  });
+  }));
 }
 
 function isAuthorized(request: Request, env: Env): boolean {
@@ -858,6 +871,6 @@ export default {
         return json({ error: "internal_error" }, 500);
       }
     }
-    return env.ASSETS.fetch(request);
+    return secureResponse(await env.ASSETS.fetch(request));
   }
 };
