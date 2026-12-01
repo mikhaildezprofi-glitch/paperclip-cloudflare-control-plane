@@ -739,6 +739,48 @@ describe("Paperclip D1 and Hermes integration", () => {
       } finally {
         globalThis.fetch = staleFetchOriginal;
       }
+
+      // Unserviceable queued roots must not occupy the dispatch window ahead of an executable child task.
+      const starvationOrgResponse = await api("/api/organizations", "POST", { name: "Queue Starvation Regression Org" });
+      const starvationOrgPayload = await starvationOrgResponse.json() as { organization: { id: string } };
+      const starvationOrgId = starvationOrgPayload.organization.id;
+      const starvationWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: starvationOrgId,
+        name: "Only Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const starvationWorkerPayload = await starvationWorkerResponse.json() as { agent: { id: string } };
+      const starvationParentId = crypto.randomUUID();
+      const starvationChildId = crypto.randomUUID();
+      const starvationSeeds: D1PreparedStatement[] = [];
+      for (let index = 0; index < 10; index += 1) {
+        starvationSeeds.push(env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, ?, '', 1, 'queued', 0)"
+        ).bind(crypto.randomUUID(), starvationOrgId, "Blocked root " + index));
+      }
+      starvationSeeds.push(env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Completed parent', '', 1, 'succeeded', 0)"
+      ).bind(starvationParentId, starvationOrgId));
+      starvationSeeds.push(env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Executable child', '', 1, 'queued', ?, 1)"
+      ).bind(starvationChildId, starvationOrgId, starvationParentId));
+      await env.DB.batch(starvationSeeds);
+
+      const starvationCronContext = createExecutionContext();
+      await worker.scheduled({} as ScheduledController, env, starvationCronContext);
+      await waitOnExecutionContext(starvationCronContext);
+      const dispatchedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(starvationChildId).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(dispatchedChild).toMatchObject({
+        status: "running",
+        assigned_agent_id: starvationWorkerPayload.agent.id
+      });
+      const blockedRoots = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND task_depth = 0"
+      ).bind(starvationOrgId).first<{ total: number }>();
+      expect(blockedRoots?.total).toBe(10);
     } finally {
       globalThis.fetch = originalFetch;
     }
