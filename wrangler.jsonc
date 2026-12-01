@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "paperclip-cloudflare-control-plane",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "paperclip-control-plane",
+    "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+    "migrations_dir": "migrations"
+  }],
+  "kv_namespaces": [{
+    "binding": "CACHE",
+    "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+  }],
+  "vars": { "APP_ENV": "development" }
+}
