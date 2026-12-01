@@ -30,7 +30,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(7);
+    expect(migrationCount?.total).toBe(8);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
@@ -378,6 +378,49 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
       ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
       expect(cancellationEvents?.total).toBe(3);
+
+      // A stale working agent without an active task must not receive a task from a failed claim.
+      const staleAgentOrgResponse = await api("/api/organizations", "POST", { name: "Stale Agent Claim Org" });
+      const staleAgentOrgPayload = await staleAgentOrgResponse.json() as { organization: { id: string } };
+      const staleAgentResponse = await api("/api/agents", "POST", {
+        organization_id: staleAgentOrgPayload.organization.id,
+        name: "Stale Working Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
+      const staleAgentTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: staleAgentOrgPayload.organization.id,
+        title: "Task after stale agent state",
+        description: "The first claim must fail cleanly",
+        priority: 2
+      });
+      const staleAgentTaskPayload = await staleAgentTaskResponse.json() as { task: { id: string } };
+      await env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?")
+        .bind(staleAgentPayload.agent.id).run();
+      const staleClaimResponse = await api("/api/tasks/" + staleAgentTaskPayload.task.id + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(staleClaimResponse.status).toBe(409);
+      const afterStaleClaim = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(staleAgentTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(afterStaleClaim).toMatchObject({ status: "queued", assigned_agent_id: null });
+      const repairedStaleAgent = await env.DB.prepare(
+        "SELECT status, claim_token FROM agents WHERE id = ?"
+      ).bind(staleAgentPayload.agent.id).first<{ status: string; claim_token: string | null }>();
+      expect(repairedStaleAgent).toMatchObject({ status: "idle", claim_token: null });
+      const retryStaleClaim = await api("/api/tasks/" + staleAgentTaskPayload.task.id + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(retryStaleClaim.status).toBe(200);
+      const afterSuccessfulStaleRetry = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(staleAgentTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(afterSuccessfulStaleRetry).toMatchObject({
+        status: "running",
+        assigned_agent_id: staleAgentPayload.agent.id
+      });
 
       // Concurrent terminal completion requests must create only one terminal event.
       const completionRaceOrgResponse = await api("/api/organizations", "POST", { name: "Completion Race Org" });
