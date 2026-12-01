@@ -75,7 +75,8 @@ function hermesEndpoint(baseUrl: string, path: string): string | null {
   try {
     const base = new URL(baseUrl);
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return null;
-    return new URL(base.pathname.replace(/\\/$/, "") + path, base.origin).toString();
+    const prefix = base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
+    return new URL(prefix + path, base.origin).toString();
   } catch {
     return null;
   }
