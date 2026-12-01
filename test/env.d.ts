@@ -5,8 +5,8 @@ declare namespace Cloudflare {
     ASSETS: Fetcher;
     HUB_ADMIN_TOKEN: string;
     APP_ENV: string;
-    HERMES_API_URL: string;
-    HERMES_API_KEY: string;
+    HERMES_API_URL?: string;
+    HERMES_API_KEY?: string;
     TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
   }
 }
