@@ -87,6 +87,17 @@ describe("Paperclip D1 and Hermes integration", () => {
     };
 
     try {
+      const oversizedBodyResponse = await worker.fetch(new Request("https://paperclip.test/api/organizations", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer integration-admin-token",
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ name: "x".repeat(70 * 1024) })
+      }), env);
+      expect(oversizedBodyResponse.status).toBe(400);
+      expect(await oversizedBodyResponse.json()).toMatchObject({ error: "invalid_organization_name" });
+
       const organizationResponse = await api("/api/organizations", "POST", { name: "Integration Org" });
       expect(organizationResponse.status).toBe(201);
       const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
