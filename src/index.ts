@@ -69,7 +69,7 @@ async function readJson(request: Request): Promise<JsonRecord | null> {
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
     const value: unknown = JSON.parse(decoded);
     return value !== null && typeof value === "object" && !Array.isArray(value)
       ? value as JsonRecord
