@@ -63,15 +63,14 @@ pnpm dev
 
 ## Cloudflare и тестовое развёртывание
 
-Подробная инструкция по созданию отдельных тестовых D1/KV, установке секрета и проверке: [docs/cloudflare-test-setup.md](docs/cloudflare-test-setup.md).
+Подробная инструкция по изолированному Workers Builds deployment, D1 migrations и секрету: [docs/cloudflare-test-setup.md](docs/cloudflare-test-setup.md).
 
 - `wrangler.jsonc` используется для локальной разработки.
-- `wrangler.test.jsonc` — отдельная конфигурация тестового Worker с именем `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings и собственными placeholder ID.
-- Команда `pnpm deploy` разворачивает только тестовую конфигурацию. Перед Wrangler запускается preflight: он отклоняет placeholders, совпадение ID с базовой конфигурацией, неверное имя Worker, отсутствие assets, пропуски в нумерации SQL-миграций и отключённую маршрутизацию Worker-first. CI отдельно проверяет, что preflight блокирует обе опасные конфигурации.
-- Для тестового окружения сначала вручную создаются отдельные D1 и KV. Их ID вносятся только в `wrangler.test.jsonc`. Ресурсы базовой/production конфигурации использовать запрещено.
-- После первого deploy тестового Worker задайте секрет командой `wrangler secret put HUB_ADMIN_TOKEN --config wrangler.test.jsonc` либо через Cloudflare Dashboard → Worker → Settings → Variables and Secrets. До установки секрета `/api/*` остаётся закрытым и возвращает 401. Не помещайте токен в vars, JSON-файлы или Git.
-- Миграции применяются к тестовой базе отдельной командой: `wrangler d1 migrations apply paperclip-control-plane-test --remote --config wrangler.test.jsonc`. Проверить список применённых миграций: `wrangler d1 migrations list paperclip-control-plane-test --remote --config wrangler.test.jsonc`.
-- Никакие ресурсы не создаются автоматически. Пока ID остаются placeholders, deploy намеренно блокируется.
+- `wrangler.test.jsonc` — отдельная конфигурация тестового Worker `paperclip-cloudflare-control-plane-test`, `APP_ENV=test`, отдельными D1/KV bindings. Выделенные тестовые ресурсы уже созданы и их ID внесены только в эту конфигурацию.
+- Команда `pnpm deploy` сначала выполняет pre-deploy guard, затем применяет миграции только к D1 binding `DB` тестовой конфигурации и только после этого разворачивает тестовый Worker.
+- Workers Builds должен слушать только ветку `feature/cloudflare-control-plane-foundation`; GitHub `main` не используется. Preview builds должны быть отключены.
+- Административный `HUB_ADMIN_TOKEN` добавляется после первого deploy как Cloudflare runtime Secret через Dashboard. Токен не хранится в GitHub или репозитории.
+- Ни Worker, ни миграции ещё не развёрнуты в Cloudflare. Подключение Workers Builds и первый deploy требуют отдельного подтверждения.
 
 ## Бесплатные лимиты и безопасность
 
