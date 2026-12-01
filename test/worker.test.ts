@@ -28,6 +28,14 @@ describe("Worker routes", () => {
     expect(response.status).toBe(404);
   });
 
+  it("does not expose unknown API routes to unauthenticated callers", async () => {
+    const response = await worker.fetch(new Request("https://example.test/api/tasks/not-a-uuid/finish", {
+      method: "POST",
+      body: JSON.stringify({ status: "succeeded" })
+    }), env);
+    expect(response.status).toBe(401);
+  });
+
   it("serves the static dashboard outside API routes", async () => {
     const response = await worker.fetch(new Request("https://example.test/"), env);
     expect(await response.text()).toBe("dashboard");
