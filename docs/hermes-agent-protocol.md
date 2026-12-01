@@ -90,6 +90,43 @@ Allowed statuses are `succeeded` and `failed`. A parent with unfinished child ta
 - When a coordinator lease expires, its unfinished delegated descendants are cancelled before the parent is retried.
 - A task that exhausts its attempts is marked `failed`.
 
+## Hermes API safety preflight
+
+Before any model request is enabled, configure the Hermes API server with a dedicated bearer key and disable all toolsets for the coordinator profile. Hermes documents `agent.disabled_toolsets` as a global setting applied across gateway platforms. The control plane exposes an admin-only `GET /api/hermes/preflight` check: it requires HTTPS, authenticates to `/v1/capabilities` and `/v1/toolsets`, and refuses readiness if any toolset is enabled. The first coordinator phase is planning only and does not need terminal, file, browser, or other tools.
+
+Example `~/.hermes/config.yaml` fragment:
+
+```yaml
+agent:
+  disabled_toolsets:
+    - terminal
+    - file
+    - browser
+    - code_execution
+    - computer_use
+    - coding
+    - debugging
+    - delegation
+    - cronjob
+    - discord
+    - discord_admin
+    - desktop_ui
+    - project
+    - catalog
+    - kanban
+    - connections
+    - image_gen
+    - video_gen
+    - video
+    - tts
+    - web
+    - search
+    - x_search
+    - vision
+```
+
+Restart/reload Hermes after changing this setting, then run the preflight. Do not expose the Hermes API port publicly; use a private network or authenticated HTTPS tunnel. The Hermes API server can execute powerful tools when they are enabled.
+
 ## Important current limitations
 
 - This repository implements the Worker-side protocol only. It does not install, launch, or configure Hermes.
