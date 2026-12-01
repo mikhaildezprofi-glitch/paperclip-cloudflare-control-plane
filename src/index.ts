@@ -266,18 +266,22 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
     ).bind(task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").first<{ id: string }>();
     if (!agent) continue;
 
+    const claimToken = makeId();
     const assignment = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE agents SET status = 'working' WHERE id = ? AND status = 'idle' AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
-      ).bind(agent.id, task.id),
+        "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND status = 'idle' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
+      ).bind(claimToken, agent.id, agent.id, task.id),
       env.DB.prepare(
-        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working') AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
-      ).bind(agent.id, task.id, agent.id, agent.id, task.id),
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+      ).bind(agent.id, task.id, agent.id, claimToken, agent.id, task.id),
       env.DB.prepare(
-        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
-      ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id),
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
+      ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id, agent.id, claimToken),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
+      ).bind(agent.id, claimToken),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agent.id, agent.id)
     ]);
     if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) continue;
@@ -480,18 +484,22 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: "task_not_assignable" }, 409);
     }
 
+    const claimToken = makeId();
     const assignment = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE agents SET status = 'working' WHERE id = ? AND organization_id = ? AND status = 'idle' AND role = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
-      ).bind(agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker", task.id),
+        "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND organization_id = ? AND status = 'idle' AND claim_token IS NULL AND role = ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
+      ).bind(claimToken, agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker", agentId, task.id),
       env.DB.prepare(
-        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?))"
-      ).bind(agentId, task.id, agentId, agentId, task.id),
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+      ).bind(agentId, task.id, agentId, claimToken, agentId, task.id),
       env.DB.prepare(
-        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?"
-      ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId),
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
+      ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId, agentId, claimToken),
       env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+        "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
+      ).bind(agentId, claimToken),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agentId, agentId)
     ]);
     if ((assignment[0]?.meta?.changes ?? 0) !== 1 || (assignment[1]?.meta?.changes ?? 0) !== 1) {
