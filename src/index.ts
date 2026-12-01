@@ -431,7 +431,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/tasks") {
     const result = await env.DB.prepare(
-      "SELECT id, organization_id, title, description, status, priority, assigned_agent_id, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100"
+      "SELECT id, organization_id, title, description, status, priority, assigned_agent_id, task_depth, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ tasks: result.results ?? [] });
   }
