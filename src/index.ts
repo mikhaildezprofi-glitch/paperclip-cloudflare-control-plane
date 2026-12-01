@@ -103,7 +103,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       return json({ task: null, coordinator_managed_by: "hermes" });
     }
     const task = await env.DB.prepare(
-      "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' ORDER BY updated_at ASC LIMIT 1"
+      "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ORDER BY updated_at ASC LIMIT 1"
     ).bind(agent.id).first();
     return json({ task: task ?? null });
   }
