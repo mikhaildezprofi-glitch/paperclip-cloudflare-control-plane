@@ -13,7 +13,7 @@ describe("Worker routes", () => {
   it("returns health without authentication", async () => {
     const response = await worker.fetch(new Request("https://example.test/health"), env);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ status: "ok" });
+    expect(await response.json()).toMatchObject({ status: "ok", environment: "test" });
   });
 
   it("protects API routes", async () => {
