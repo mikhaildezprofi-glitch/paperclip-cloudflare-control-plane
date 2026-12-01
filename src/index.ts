@@ -619,24 +619,23 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
     ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
 
     if (!run) {
-      const daily = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
-      ).first<{ total: number }>();
-      if ((daily?.total ?? 0) >= 20) {
-        await stopCoordinatorForDailyLimit(env, task);
-        return true;
-      }
-
       const id = makeId();
       const requestKey = await makeHermesIdempotencyKey(task.id, task.attempts, phase);
+      // The quota check and row insertion are one SQLite write statement.
+      // This prevents concurrent Cron invocations from reserving more than 20
+      // new Hermes runs in the same UTC day.
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, ?, ?, 'submitting')"
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < 20 ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
       ).bind(id, task.id, task.attempts, phase, requestKey).run();
       run = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
+      if (!run) {
+        await stopCoordinatorForDailyLimit(env, task);
+        return true;
+      }
     }
-    if (!run || run.status === "completed" || run.status === "failed" || run.status === "cancelled") continue;
+    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") continue;
 
     const owner = makeId();
     const claimed = await env.DB.prepare(
