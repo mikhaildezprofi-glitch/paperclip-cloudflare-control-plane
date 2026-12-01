@@ -19,14 +19,14 @@
     {
       "binding": "DB",
       "database_name": "paperclip-control-plane-test",
-      "database_id": "REPLACE_WITH_TEST_D1_DATABASE_ID",
+      "database_id": "9d86d9c1-019d-4dd4-97f4-ae3724b7c796",
       "migrations_dir": "migrations"
     }
   ],
   "kv_namespaces": [
     {
       "binding": "CACHE",
-      "id": "REPLACE_WITH_TEST_KV_NAMESPACE_ID"
+      "id": "3c89c87799604f59b2b20d28e674b199"
     }
   ],
   "vars": {
