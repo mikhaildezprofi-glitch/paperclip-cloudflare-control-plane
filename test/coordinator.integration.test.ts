@@ -26,6 +26,20 @@ async function runCron(): Promise<void> {
 }
 
 describe("Paperclip D1 and Hermes integration", () => {
+  it("applies security headers to API, health, and static asset responses", async () => {
+    const health = await worker.fetch(new Request("https://paperclip.test/health"), env);
+    expect(health.status).toBe(200);
+    expect(health.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(health.headers.get("x-frame-options")).toBe("DENY");
+    expect(health.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(health.headers.get("permissions-policy")).toContain("camera=()");
+    expect(health.headers.get("strict-transport-security")).toBe("max-age=15552000");
+
+    const asset = await worker.fetch(new Request("https://paperclip.test/"), env);
+    expect(asset.headers.get("x-frame-options")).toBe("DENY");
+    expect(asset.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
   it("applies every migration and completes task → plan → worker → summary", async () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
