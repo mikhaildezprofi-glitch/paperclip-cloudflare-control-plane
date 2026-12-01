@@ -240,7 +240,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   return json({ error: "not_found" }, 404);
 }
 
-async function dispatchQueuedTasks(env: Env): Promise<number> {
+async function dispatchQueuedTasks(env: Env, coordinatorReady = false): Promise<number> {
   await env.DB.batch([
     env.DB.prepare(
       "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_lease_expired', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND status IN ('submitting', 'running')"
@@ -269,8 +269,8 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   ]);
 
   const queued = await env.DB.prepare(
-    "SELECT id, organization_id, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
-  ).all<{ id: string; organization_id: string; task_depth: number }>();
+    "SELECT id, organization_id, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND (task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
+  ).bind(coordinatorReady ? 1 : 0).all<{ id: string; organization_id: string; task_depth: number }>();
 
   let assigned = 0;
   for (const task of queued.results ?? []) {
@@ -495,6 +495,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!task) return json({ error: "task_not_found" }, 404);
     if (task.status !== "queued" || task.assigned_agent_id) {
       return json({ error: "task_not_assignable" }, 409);
+    }
+    if (task.task_depth === 0 && (await checkHermesSafety(env)).status !== 200) {
+      return json({ error: "coordinator_not_ready", reason: "hermes_preflight_failed" }, 503);
     }
 
     const claimToken = makeId();
@@ -848,7 +851,21 @@ export default {
         // A failed coordinator tick must not prevent queue recovery and dispatch.
         // Its run lease expires and can be reclaimed by a later Cron invocation.
       }
-      await dispatchQueuedTasks(env);
+
+      // Never lease a root task to a coordinator until Hermes passes its
+      // fail-closed safety preflight. Worker subtasks remain independently dispatchable.
+      let coordinatorReady = false;
+      const queuedRoot = await env.DB.prepare(
+        "SELECT 1 AS pending FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND task_depth = 0 LIMIT 1"
+      ).first<{ pending: number }>();
+      if (queuedRoot && env.HERMES_API_URL && env.HERMES_API_KEY) {
+        try {
+          coordinatorReady = (await checkHermesSafety(env)).status === 200;
+        } catch {
+          coordinatorReady = false;
+        }
+      }
+      await dispatchQueuedTasks(env, coordinatorReady);
     })());
   },
 
