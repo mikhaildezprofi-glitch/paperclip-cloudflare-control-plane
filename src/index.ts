@@ -159,7 +159,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ assigned: true, task_id: task.id, agent_id: agentId, status: "running" });
   }
 
-  const finishMatch = url.pathname.match(/^\\/api\\/tasks\\/([0-9a-f-]{36})\\/finish$/i);
+  const finishMatch = url.pathname.match(/^\/api\/tasks\/([0-9a-f-]{36})\/finish$/i);
   if (request.method === "POST" && finishMatch) {
     const body = await readJson(request);
     const outcome = body?.status;
