@@ -421,46 +421,20 @@ describe("Paperclip D1 and Hermes integration", () => {
       }
 
       // A response from an owner whose lease was replaced must not be committed.
+      const staleTaskId = cronRaceTaskId;
+      const staleRunId = cronRaceRunId;
+      const staleTaskAttempt = cronRaceTask?.attempts;
       await env.DB.batch([
         env.DB.prepare(
-          "UPDATE tasks SET status = 'succeeded', lease_expires_at = NULL WHERE id = ?"
-        ).bind(cronRaceTaskId),
+          "UPDATE tasks SET status = 'running', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+        ).bind(staleTaskId),
         env.DB.prepare(
-          "UPDATE coordinator_runs SET status = 'completed', lease_owner = NULL, lease_expires_at = NULL WHERE id = ?"
-        ).bind(cronRaceRunId),
+          "UPDATE coordinator_runs SET status = 'submitting', hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?"
+        ).bind(staleRunId),
         env.DB.prepare(
-          "UPDATE agents SET status = 'idle' WHERE id = ?"
+          "UPDATE agents SET status = 'working' WHERE id = ?"
         ).bind(cronRaceAgentPayload.agent.id)
       ]);
-
-      const staleOrgResponse = await api("/api/organizations", "POST", { name: "Stale Coordinator Owner Org" });
-      const staleOrgPayload = await staleOrgResponse.json() as { organization: { id: string } };
-      const staleAgentResponse = await api("/api/agents", "POST", {
-        organization_id: staleOrgPayload.organization.id,
-        name: "Stale Owner Coordinator",
-        role: "coordinator",
-        provider: "hermes"
-      });
-      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
-      const staleTaskResponse = await api("/api/tasks", "POST", {
-        organization_id: staleOrgPayload.organization.id,
-        title: "Stale coordinator response",
-        description: "An old lease owner must not commit a late admission result",
-        priority: 1
-      });
-      const staleTaskPayload = await staleTaskResponse.json() as { task: { id: string } };
-      const staleTaskId = staleTaskPayload.task.id;
-      const staleAssignResponse = await api("/api/tasks/" + staleTaskId + "/assign", "POST", {
-        agent_id: staleAgentPayload.agent.id
-      });
-      expect(staleAssignResponse.status).toBe(200);
-      const staleTaskAttempt = await env.DB.prepare(
-        "SELECT attempts FROM tasks WHERE id = ?"
-      ).bind(staleTaskId).first<{ attempts: number }>();
-      const staleRunId = crypto.randomUUID();
-      await env.DB.prepare(
-        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, 'plan', ?, 'submitting')"
-      ).bind(staleRunId, staleTaskId, staleTaskAttempt?.attempts, "stale-owner-idempotency-key").run();
 
       let markStaleAdmissionEntered!: () => void;
       const staleAdmissionEntered = new Promise<void>(resolve => {
