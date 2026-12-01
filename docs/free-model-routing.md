@@ -33,10 +33,10 @@ GROQ_API_KEY=...
 Квоты зависят от проекта Google AI Studio, аккаунта/организации Groq, выбранной модели и текущих условий провайдера. Они не являются постоянными универсальными числами.
 
 - Google измеряет лимиты по RPM, TPM и RPD на уровне проекта. Точные значения нужно смотреть в AI Studio: https://aistudio.google.com/rate-limit
-- Groq публикует лимиты по модели и организации; точные значения конкретного аккаунта доступны в Groq Console: https://console.groq.com/settings/limits
+- Groq публикует лимиты по модели и организации; точные значения конкретного аккаунта доступны в Groq Console: https://console.groq.com/settings/limits. Публичная таблица документации показывает базовые лимиты Developer plan, а не гарантированные лимиты Free tier.
 - HTTP 429 означает ограничение скорости/квоты. Hermes сначала выполняет предусмотренные повторы, затем может перейти к единственному разрешённому резервному провайдеру. Переключение ограничено текущим ходом/сессией; если Groq тоже не отвечает, дополнительных маршрутов нет.
 - Если Groq тоже возвращает 429 или недоступен, цепочка исчерпана. Не добавлять платный fallback.
-- Не включать биллинг и не повышать тариф ради автоматического увеличения квот.
+- Не включать биллинг и не повышать тариф ради автоматического увеличения квот. Не переходить на Groq Developer plan: это pay-as-you-go с оплатой токенов и привязкой платёжного метода. Использовать только Free tier; если он не даёт нужную квоту, задача должна ждать, а не расходовать деньги.
 
 ## Важное ограничение учёта
 
@@ -61,3 +61,12 @@ Runs API возвращает агрегированное использова�
 - API-ключи хранятся только в локальном секретном файле Hermes.
 - Hermes API должен быть доступен Worker только по HTTPS с Bearer-токеном.
 - Этот профиль не устанавливается автоматически и не меняет Production. Он является проверенным шаблоном для отдельного Hermes-хоста.
+
+## Официальные источники
+
+- Hermes: [Google Gemini provider](https://hermes-agent.nousresearch.com/docs/guides/google-gemini)
+- Hermes: [Fallback providers](https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers)
+- Hermes: [OpenAI-compatible providers и Groq](https://hermes-agent.nousresearch.com/docs/integrations/providers)
+- Groq: [Supported models](https://console.groq.com/docs/models)
+- Groq: [Rate limits](https://console.groq.com/docs/rate-limits)
+- Groq: [Billing FAQs](https://console.groq.com/docs/billing-faqs)
