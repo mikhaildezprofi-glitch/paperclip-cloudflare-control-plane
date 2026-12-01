@@ -39,6 +39,79 @@ async function readJson(request: Request): Promise<JsonRecord | null> {
   }
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function makeAgentToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function authenticateAgent(request: Request, env: Env): Promise<{ id: string; organization_id: string } | null> {
+  const authorization = request.headers.get("authorization") ?? "";
+  if (!authorization.startsWith("Bearer ")) return null;
+  const token = authorization.slice(7);
+  if (!/^[a-f0-9]{64}$/.test(token)) return null;
+  const tokenHash = await sha256Hex(token);
+  return env.DB.prepare(
+    "SELECT id, organization_id FROM agents WHERE token_hash = ? AND status != 'paused'"
+  ).bind(tokenHash).first<{ id: string; organization_id: string }>();
+}
+
+async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Response> {
+  const agent = await authenticateAgent(request, env);
+  if (!agent) return json({ error: "agent_unauthorized" }, 401);
+
+  if (request.method === "POST" && url.pathname === "/agent/heartbeat") {
+    await env.DB.prepare(
+      "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+    ).bind(agent.id).run();
+    return json({ alive: true, agent_id: agent.id });
+  }
+
+  if (request.method === "GET" && url.pathname === "/agent/task") {
+    await env.DB.prepare(
+      "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+    ).bind(agent.id).run();
+    const task = await env.DB.prepare(
+      "SELECT id, title, description, priority, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' ORDER BY updated_at ASC LIMIT 1"
+    ).bind(agent.id).first();
+    return json({ task: task ?? null });
+  }
+
+  const completeMatch = url.pathname.match(/^\/agent\/tasks\/([0-9a-f-]{36})\/complete$/i);
+  if (request.method === "POST" && completeMatch) {
+    const body = await readJson(request);
+    const outcome = body?.status;
+    const summary = typeof body?.summary === "string" ? body.summary.trim().slice(0, 5000) : "";
+    if (outcome !== "succeeded" && outcome !== "failed") {
+      return json({ error: "invalid_task_outcome" }, 400);
+    }
+    const task = await env.DB.prepare(
+      "SELECT id FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+    ).bind(completeMatch[1], agent.id).first<{ id: string }>();
+    if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
+
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+      ).bind(outcome, task.id, agent.id),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
+      ).bind(agent.id),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+      ).bind(makeId(), task.id, outcome, summary || ("Агент завершил задачу: " + outcome))
+    ]);
+    if ((results[0]?.meta?.changes ?? 0) !== 1) return json({ error: "task_completion_conflict" }, 409);
+    return json({ completed: true, task_id: task.id, status: outcome });
+  }
+
+  return json({ error: "not_found" }, 404);
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
@@ -73,14 +146,16 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const provider = typeof body?.provider === "string" ? body.provider.trim().slice(0, 40) : "external";
     if (!organizationId || !name || name.length > 120) return json({ error: "invalid_agent_input" }, 400);
     const id = makeId();
+    const agentToken = makeAgentToken();
+    const tokenHash = await sha256Hex(agentToken);
     try {
       await env.DB.prepare(
-        "INSERT INTO agents (id, organization_id, name, role, provider) VALUES (?, ?, ?, ?, ?)"
-      ).bind(id, organizationId, name, role || "worker", provider || "external").run();
+        "INSERT INTO agents (id, organization_id, name, role, provider, token_hash) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(id, organizationId, name, role || "worker", provider || "external", tokenHash).run();
     } catch {
       return json({ error: "agent_creation_failed" }, 400);
     }
-    return json({ agent: { id, organization_id: organizationId, name, role, provider, status: "idle" } }, 201);
+    return json({ agent: { id, organization_id: organizationId, name, role, provider, status: "idle" }, agent_token: agentToken }, 201);
   }
 
   if (request.method === "GET" && url.pathname === "/api/tasks") {
@@ -202,6 +277,13 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") {
       return json({ status: "ok", service: "paperclip-cloudflare-control-plane", environment: env.APP_ENV ?? "unknown" });
+    }
+    if (url.pathname.startsWith("/agent/")) {
+      try {
+        return await handleAgentApi(request, env, url);
+      } catch {
+        return json({ error: "internal_error" }, 500);
+      }
     }
     if (url.pathname.startsWith("/api/")) {
       try {
