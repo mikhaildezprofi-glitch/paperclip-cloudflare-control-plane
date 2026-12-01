@@ -51,7 +51,7 @@ if (namespaceId === baseConfig.kv_namespaces?.[0]?.id) fail("test KV must not re
 const migrationDir = resolve(root, databases[0].migrations_dir ?? "migrations");
 if (!existsSync(migrationDir)) fail("D1 migrations directory does not exist");
 const migrations = readdirSync(migrationDir)
-  .filter((name) => /^\\d{4}_.+\\.sql$/.test(name))
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name))
   .sort();
 if (migrations.length === 0) fail("no numbered SQL migrations were found");
 for (let index = 0; index < migrations.length; index += 1) {
