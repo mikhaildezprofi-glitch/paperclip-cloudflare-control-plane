@@ -49,14 +49,14 @@ function makeAgentToken(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function authenticateAgent(request: Request, env: Env): Promise<{ id: string; organization_id: string } | null> {
+async function authenticateAgent(request: Request, env: Env): Promise<{ id: string; organization_id: string; role: string } | null> {
   const authorization = request.headers.get("authorization") ?? "";
   if (!authorization.startsWith("Bearer ")) return null;
   const token = authorization.slice(7);
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
   const tokenHash = await sha256Hex(token);
   return env.DB.prepare(
-    "SELECT id, organization_id FROM agents WHERE token_hash = ? AND status IN ('idle', 'working')"
+    "SELECT id, organization_id, role FROM agents WHERE token_hash = ? AND status IN ('idle', 'working')"
   ).bind(tokenHash).first<{ id: string; organization_id: string }>();
 }
 
@@ -91,6 +91,53 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     return json({ task: task ?? null });
   }
 
+  if (request.method === "POST" && url.pathname === "/agent/tasks") {
+    if (agent.role !== "coordinator") return json({ error: "coordinator_role_required" }, 403);
+    const body = await readJson(request);
+    const parentId = typeof body?.parent_task_id === "string" ? body.parent_task_id.trim() : "";
+    const title = typeof body?.title === "string" ? body.title.trim() : "";
+    const description = typeof body?.description === "string" ? body.description : "";
+    const priority = Number.isInteger(body?.priority) ? Number(body?.priority) : 3;
+    if (!/^[0-9a-f-]{36}$/i.test(parentId) || !title || title.length > 200 || description.length > 10000) {
+      return json({ error: "invalid_subtask_input" }, 400);
+    }
+    if (priority < 1 || priority > 5) return json({ error: "invalid_priority" }, 400);
+
+    const parent = await env.DB.prepare(
+      "SELECT id, organization_id, task_depth FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+    ).bind(parentId, agent.id).first<{ id: string; organization_id: string; task_depth: number }>();
+    if (!parent) return json({ error: "active_parent_task_not_found" }, 404);
+    if (parent.task_depth >= 2) return json({ error: "maximum_delegation_depth_reached" }, 409);
+
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE parent_task_id = ?"
+    ).bind(parent.id).first<{ total: number }>();
+    if ((count?.total ?? 0) >= 10) return json({ error: "subtask_limit_reached" }, 409);
+
+    const id = makeId();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).bind(id, parent.organization_id, title, description, priority, parent.id, parent.task_depth + 1),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
+      ).bind(makeId(), id, "created", "Подзадача создана координатором")
+    ]);
+    return json({ task: { id, parent_task_id: parent.id, title, description, priority, status: "queued" } }, 201);
+  }
+
+  const childrenMatch = url.pathname.match(/^\/agent\/tasks\/([0-9a-f-]{36})\/children$/i);
+  if (request.method === "GET" && childrenMatch) {
+    const parent = await env.DB.prepare(
+      "SELECT id FROM tasks WHERE id = ? AND assigned_agent_id = ?"
+    ).bind(childrenMatch[1], agent.id).first<{ id: string }>();
+    if (!parent) return json({ error: "parent_task_not_found" }, 404);
+    const result = await env.DB.prepare(
+      "SELECT id, title, status, priority, assigned_agent_id, attempts, max_attempts, created_at, updated_at FROM tasks WHERE parent_task_id = ? ORDER BY created_at ASC"
+    ).bind(parent.id).all();
+    return json({ tasks: result.results ?? [] });
+  }
+
   const completeMatch = url.pathname.match(/^\/agent\/tasks\/([0-9a-f-]{36})\/complete$/i);
   if (request.method === "POST" && completeMatch) {
     const body = await readJson(request);
@@ -103,6 +150,11 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       "SELECT id FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
     ).bind(completeMatch[1], agent.id).first<{ id: string }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
+
+    const children = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE parent_task_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')"
+    ).bind(task.id).first<{ total: number }>();
+    if ((children?.total ?? 0) > 0) return json({ error: "child_tasks_pending" }, 409);
 
     const completion = await env.DB.prepare(
       "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
