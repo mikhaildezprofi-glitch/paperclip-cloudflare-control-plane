@@ -474,19 +474,25 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     ).bind(finishMatch[1]).first<{ id: string; assigned_agent_id: string | null }>();
     if (!task) return json({ error: "running_task_not_found" }, 404);
 
-    const update = await env.DB.prepare(
-      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
-    ).bind(outcome, task.id).run();
-    if ((update.meta?.changes ?? 0) !== 1) return json({ error: "task_finish_conflict" }, 409);
-
-    if (task.assigned_agent_id) {
-      await env.DB.prepare(
-        "UPDATE agents SET status = 'idle' WHERE id = ? AND status = 'working'"
-      ).bind(task.assigned_agent_id).run();
+    const completion = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
+      ).bind(outcome, task.id),
+      env.DB.prepare(
+        "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
+      ).bind(task.assigned_agent_id ?? "", task.assigned_agent_id ?? ""),
+      env.DB.prepare(
+        "INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
+      ).bind(makeId(), outcome, "Задача завершена: " + outcome, task.id, outcome)
+    ]);
+    if ((completion[0]?.meta?.changes ?? 0) !== 1) {
+      const pendingChildren = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE parent_task_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(task.id).first<{ total: number }>();
+      return pendingChildren?.total
+        ? json({ error: "child_tasks_pending" }, 409)
+        : json({ error: "task_finish_conflict" }, 409);
     }
-    await env.DB.prepare(
-      "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
-    ).bind(makeId(), task.id, outcome, "Задача завершена: " + outcome).run();
     return json({ finished: true, task_id: task.id, status: outcome });
   }
 
