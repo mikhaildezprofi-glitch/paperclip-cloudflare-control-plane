@@ -306,6 +306,14 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT status FROM agents WHERE id = ?"
       ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
       expect(releasedWorker?.status).toBe("idle");
+      const retryEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND message LIKE '%попытка 1'"
+      ).bind(retryChildId).first<{ total: number }>();
+      expect(retryEvent?.total).toBe(1);
+      const exhaustedEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'failed' AND message LIKE '%попыток (3)'"
+      ).bind(exhaustedChildId).first<{ total: number }>();
+      expect(exhaustedEvent?.total).toBe(1);
 
       // Administrative cancellation cascades through active and queued descendants.
       const cancelOrgResponse = await api("/api/organizations", "POST", { name: "Cancellation Cascade Org" });
