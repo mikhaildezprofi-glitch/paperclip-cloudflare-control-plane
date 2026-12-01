@@ -152,6 +152,9 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT id, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
       ).bind(taskId).first<{ id: string; status: string; assigned_agent_id: string }>();
       expect(child).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id });
+      const listedTasksResponse = await api("/api/tasks");
+      const listedTasksPayload = await listedTasksResponse.json() as { tasks: Array<{ id: string; task_depth: number }> };
+      expect(listedTasksPayload.tasks.find(item => item.id === child?.id)?.task_depth).toBe(1);
 
       // The coordinator stays working while its child is active; rejected parent
       // completion must not release it or modify the running child.
