@@ -6,9 +6,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "tsc --noEmit && vitest run",
+    "check": "node --check scripts/predeploy-check.mjs && tsc --noEmit && vitest run",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "node scripts/predeploy-check.mjs wrangler.test.jsonc && wrangler deploy --config wrangler.test.jsonc"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261129.1",
