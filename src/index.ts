@@ -122,7 +122,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if (priority < 1 || priority > 5) return json({ error: "invalid_priority" }, 400);
 
     const parent = await env.DB.prepare(
-      "SELECT id, organization_id, task_depth FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+      "SELECT id, organization_id, task_depth FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
     ).bind(parentId, agent.id).first<{ id: string; organization_id: string; task_depth: number }>();
     if (!parent) return json({ error: "active_parent_task_not_found" }, 404);
     if (parent.task_depth >= 2) return json({ error: "maximum_delegation_depth_reached" }, 409);
@@ -134,7 +134,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
     const id = makeId();
     const created = await env.DB.prepare(
-      "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1 FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
+      "INSERT INTO tasks (id, organization_id, title, description, priority, parent_task_id, task_depth) SELECT ?, organization_id, ?, ?, ?, id, task_depth + 1 FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND task_depth < 2 AND (SELECT COUNT(*) FROM tasks AS child WHERE child.parent_task_id = tasks.id) < 10"
     ).bind(id, title, description, priority, parent.id, agent.id).run();
     if ((created.meta?.changes ?? 0) !== 1) return json({ error: "subtask_limit_or_parent_state_conflict" }, 409);
     await env.DB.prepare(
@@ -175,7 +175,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
 
     const completion = await env.DB.prepare(
-      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
+      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
     ).bind(outcome, completeMatch[1], agent.id).run();
     if ((completion.meta?.changes ?? 0) !== 1) {
       const current = await env.DB.prepare(
