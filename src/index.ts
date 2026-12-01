@@ -240,7 +240,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   return json({ error: "not_found" }, 404);
 }
 
-async function dispatchQueuedTasks(env: Env, coordinatorReady = false): Promise<number> {
+async function dispatchQueuedTasks(env: Env): Promise<number> {
   await env.DB.batch([
     env.DB.prepare(
       "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_lease_expired', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND status IN ('submitting', 'running')"
@@ -267,6 +267,18 @@ async function dispatchQueuedTasks(env: Env, coordinatorReady = false): Promise<
       "UPDATE agents SET status = 'idle', claim_token = NULL WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')"
     )
   ]);
+
+  const coordinatorCandidate = await env.DB.prepare(
+    "SELECT 1 AS available FROM tasks JOIN agents ON agents.organization_id = tasks.organization_id AND agents.role = 'coordinator' AND agents.status = 'idle' AND agents.claim_token IS NULL WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND tasks.task_depth = 0 AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running') LIMIT 1"
+  ).first<{ available: number }>();
+  let coordinatorReady = false;
+  if (coordinatorCandidate && env.HERMES_API_URL && env.HERMES_API_KEY) {
+    try {
+      coordinatorReady = (await checkHermesSafety(env)).status === 200;
+    } catch {
+      coordinatorReady = false;
+    }
+  }
 
   const queued = await env.DB.prepare(
     "SELECT id, organization_id, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND (task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
@@ -852,20 +864,9 @@ export default {
         // Its run lease expires and can be reclaimed by a later Cron invocation.
       }
 
-      // Never lease a root task to a coordinator until Hermes passes its
-      // fail-closed safety preflight. Worker subtasks remain independently dispatchable.
-      let coordinatorReady = false;
-      const queuedRoot = await env.DB.prepare(
-        "SELECT 1 AS pending FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND task_depth = 0 LIMIT 1"
-      ).first<{ pending: number }>();
-      if (queuedRoot && env.HERMES_API_URL && env.HERMES_API_KEY) {
-        try {
-          coordinatorReady = (await checkHermesSafety(env)).status === 200;
-        } catch {
-          coordinatorReady = false;
-        }
-      }
-      await dispatchQueuedTasks(env, coordinatorReady);
+      // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
+      // before leasing any root task. Worker subtasks remain independent.
+      await dispatchQueuedTasks(env);
     })());
   },
 
