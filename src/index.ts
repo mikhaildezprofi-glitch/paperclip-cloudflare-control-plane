@@ -305,7 +305,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!task) return json({ error: "running_task_not_found" }, 404);
 
     const update = await env.DB.prepare(
-      "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
+      "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
     ).bind(outcome, task.id).run();
     if ((update.meta?.changes ?? 0) !== 1) return json({ error: "task_finish_conflict" }, 409);
 
