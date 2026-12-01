@@ -30,7 +30,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(8);
+    expect(migrationCount?.total).toBe(9);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
@@ -216,6 +216,14 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(taskId).first<{ message: string }>();
 
       expect(finalEvent?.message).toBe("Подзадача успешно выполнена.");
+      const conflictingTerminalInsert = await env.DB.prepare(
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'cancelled', 'Conflicting terminal event must be rejected')"
+      ).bind(crypto.randomUUID(), taskId).run();
+      expect(conflictingTerminalInsert.meta.changes).toBe(0);
+      const persistedTerminalEventCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(taskId).first<{ total: number }>();
+      expect(persistedTerminalEventCount?.total).toBe(1);
 
       // Fill the remaining daily budget, then prove a 21st new run is not admitted.
       const quotaSeedStatements: D1PreparedStatement[] = [];
