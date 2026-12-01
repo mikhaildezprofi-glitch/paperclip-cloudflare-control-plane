@@ -515,11 +515,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (outcome === "cancelled") {
       const cancellation = await env.DB.batch([
         env.DB.prepare(
-          "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('submitting', 'running')"
-        ).bind(task.id, task.id, task.id),
+          "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'parent_task_cancelled', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('submitting', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running')"
+        ).bind(task.id, task.id, task.id, task.id),
         env.DB.prepare(
-          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running')"
-        ).bind(task.id, task.id),
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running')"
+        ).bind(task.id, task.id, task.id),
         env.DB.prepare(
           "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running'"
         ).bind(task.id),
