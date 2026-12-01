@@ -79,7 +79,7 @@ describe("Worker routes", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent" });
+      if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent", auth: { required: true }, features: { responses_api: true } });
       return Response.json([{ name: "terminal", enabled: true }, { name: "memory", enabled: false }]);
     };
     try {
@@ -98,7 +98,7 @@ describe("Worker routes", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent", features: { responses_api: true } });
+      if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent", auth: { required: true }, features: { responses_api: true } });
       return Response.json([{ name: "terminal", enabled: false }, { name: "memory", enabled: false }]);
     };
     try {
