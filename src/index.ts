@@ -56,7 +56,7 @@ async function authenticateAgent(request: Request, env: Env): Promise<{ id: stri
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
   const tokenHash = await sha256Hex(token);
   return env.DB.prepare(
-    "SELECT id, organization_id FROM agents WHERE token_hash = ? AND status != 'paused'"
+    "SELECT id, organization_id FROM agents WHERE token_hash = ? AND status IN ('idle', 'working')"
   ).bind(tokenHash).first<{ id: string; organization_id: string }>();
 }
 
@@ -94,10 +94,12 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     ).bind(completeMatch[1], agent.id).first<{ id: string }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
 
-    const results = await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
-      ).bind(outcome, task.id, agent.id),
+    const completion = await env.DB.prepare(
+      "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+    ).bind(outcome, task.id, agent.id).run();
+    if ((completion.meta?.changes ?? 0) !== 1) return json({ error: "task_completion_conflict" }, 409);
+
+    await env.DB.batch([
       env.DB.prepare(
         "UPDATE agents SET status = 'idle', last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
       ).bind(agent.id),
@@ -105,7 +107,6 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, ?, ?)"
       ).bind(makeId(), task.id, outcome, summary || ("Агент завершил задачу: " + outcome))
     ]);
-    if ((results[0]?.meta?.changes ?? 0) !== 1) return json({ error: "task_completion_conflict" }, 409);
     return json({ completed: true, task_id: task.id, status: outcome });
   }
 
