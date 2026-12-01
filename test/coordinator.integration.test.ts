@@ -1,8 +1,9 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { env, exports } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
+import workerModule from "../src/index";
 import { describe, expect, it } from "vitest";
 
-const worker = exports.default as unknown as {
+const worker = workerModule as unknown as {
   fetch(request: Request): Promise<Response>;
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext): Promise<void>;
 };
