@@ -741,7 +741,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (threadMessagesMatch && request.method === "POST") {
       const body = await readJson(request);
       const content = typeof body?.content === "string" ? body.content.trim() : "";
-      const priority = Number.isInteger(body?.priority) ? Number(body.priority) : 3;
+      const priority = Number.isInteger(body?.priority) ? Number(body?.priority) : 3;
       if (!content || content.length > 10000) return json({ error: "invalid_message_content" }, 400);
       if (priority < 1 || priority > 5) return json({ error: "invalid_priority" }, 400);
       const thread = await env.DB.prepare(
