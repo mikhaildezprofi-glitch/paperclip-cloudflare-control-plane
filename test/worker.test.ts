@@ -137,6 +137,79 @@ describe("Worker routes", () => {
     }
   });
 
+  it("accepts the Hermes API Server list envelope with memory as the only enabled toolset", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/v1/capabilities")) {
+        return Response.json({
+          platform: "hermes-agent",
+          model: "hermes-agent",
+          auth: { required: true },
+          features: { responses_api: true }
+        });
+      }
+      return Response.json({
+        object: "list",
+        platform: "api_server",
+        data: [
+          { name: "web", enabled: false, configured: true, tools: ["web_search"] },
+          { name: "terminal", enabled: false, configured: true, tools: ["terminal"] },
+          { name: "memory", enabled: true, configured: true, tools: ["memory"] }
+        ]
+      });
+    };
+    try {
+      const configuredEnv = { ...env, HERMES_API_URL: "https://hermes.example", HERMES_API_KEY: "hermes-secret" };
+      const response = await worker.fetch(new Request("https://example.test/api/hermes/preflight", {
+        headers: { authorization: "Bearer test-secret" }
+      }), configuredEnv);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ready: true,
+        platform: "hermes-agent",
+        enabled_toolsets: ["memory"]
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("fails closed for an unknown enabled toolset in the Hermes API Server list envelope", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/v1/capabilities")) {
+        return Response.json({
+          platform: "hermes-agent",
+          model: "hermes-agent",
+          auth: { required: true },
+          features: { responses_api: true }
+        });
+      }
+      return Response.json({
+        object: "list",
+        platform: "api_server",
+        data: [
+          { name: "memory", enabled: true },
+          { name: "future_powerful_tool", enabled: true }
+        ]
+      });
+    };
+    try {
+      const configuredEnv = { ...env, HERMES_API_URL: "https://hermes.example", HERMES_API_KEY: "hermes-secret" };
+      const response = await worker.fetch(new Request("https://example.test/api/hermes/preflight", {
+        headers: { authorization: "Bearer test-secret" }
+      }), configuredEnv);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        ready: false,
+        reason: "hermes_toolsets_must_be_disabled_for_coordinator",
+        forbidden_toolsets: ["future_powerful_tool"]
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("serves the static dashboard outside API routes", async () => {
     const response = await worker.fetch(new Request("https://example.test/"), env);
     expect(await response.text()).toBe("dashboard");
