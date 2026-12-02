@@ -187,7 +187,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  async function connect(){
   token=$("token").value.trim();if(!token){msg("authMsg","Введите административный токен","error");return;}
   $("connect").disabled=true;
-  try{await refresh();$("auth").hidden=true;$("app").hidden=false;$("bottomNav").hidden=false;showView("overview");$("token").value="";msg("authMsg","");if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(document.visibilityState==="visible")refresh().catch(()=>setConnected(false));},30000);}
+  try{await refresh();$("auth").hidden=true;$("app").hidden=false;$("bottomNav").hidden=false;showView("chat");$("token").value="";msg("authMsg","");if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(document.visibilityState==="visible")refresh().catch(()=>setConnected(false));},30000);}
   catch(e){token="";setConnected(false);msg("authMsg","Не удалось подключиться: "+e.message,"error");}
   finally{$("connect").disabled=false;}
  }
