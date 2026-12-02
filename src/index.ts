@@ -497,7 +497,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
     return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }, 404);
   }
-  if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+  const assistantApi = url.pathname.startsWith("/api/assistant/");
+  const assistantToken = Boolean(env.PAPERCLIP_ASSISTANT_TOKEN) && (request.headers.get("authorization") ?? "") === `Bearer ${env.PAPERCLIP_ASSISTANT_TOKEN}`;
+  if (!isAuthorized(request, env) && !(assistantApi && assistantToken)) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
     return checkHermesSafety(env);
@@ -1080,7 +1082,7 @@ export default {
         return json({ error: "internal_error" }, 500);
       }
     }
-    if (url.pathname.startsWith("/api/")) {
+    if (url.pathname === "/mcp" || url.pathname.startsWith("/api/")) {
       try {
         return await handleApi(request, env, url);
       } catch {
