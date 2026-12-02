@@ -96,7 +96,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
    <form id="chatForm" class="chat-compose">
     <textarea id="chatInput" maxlength="10000" required placeholder="Например: Проверь текущую сборку, найди ошибки и подготовь безопасное исправление..."></textarea>
     <div class="chat-compose-foot"><select id="chatOrg" aria-label="Рабочая организация" required></select><button id="chatSend" class="btn" type="submit">Отправить задачу ↑</button></div>
-    <p class="chat-hint">Отправка создаёт задачу в Paperclip. Выполнение зависит от доступности Hermes и свободного агента-координатора. История чата пока хранится только в открытой вкладке.</p>
+    <p class="chat-hint">Отправка создаёт задачу в Paperclip. Выполнение зависит от доступности Hermes и свободного агента-координатора. История чата сохраняется в базе Paperclip.</p>
    </form>
   </div>
  </section>
@@ -149,6 +149,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
 <script>
 (() => {
  let token = "";
+ let chatThreadId = "";
  let refreshTimer = null;
  const $ = id => document.getElementById(id);
  const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -187,7 +188,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  async function connect(){
   token=$("token").value.trim();if(!token){msg("authMsg","Введите административный токен","error");return;}
   $("connect").disabled=true;
-  try{await refresh();$("auth").hidden=true;$("app").hidden=false;$("bottomNav").hidden=false;showView("chat");$("token").value="";msg("authMsg","");if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(document.visibilityState==="visible")refresh().catch(()=>setConnected(false));},30000);}
+  try{await refresh();chatThreadId="";await loadChat();$("auth").hidden=true;$("app").hidden=false;$("bottomNav").hidden=false;showView("chat");$("token").value="";msg("authMsg","");if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(document.visibilityState==="visible"){refresh().catch(()=>setConnected(false));if(!$("view-chat").hidden)loadChat();}},30000);}
   catch(e){token="";setConnected(false);msg("authMsg","Не удалось подключиться: "+e.message,"error");}
   finally{$("connect").disabled=false;}
  }
@@ -201,7 +202,8 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  $("agentTokenOutput").addEventListener("click",e=>e.target.select());
  $("revealAgentToken").addEventListener("click",()=>{const el=$("agentTokenOutput");el.type=el.type==="password"?"text":"password";$("revealAgentToken").textContent=el.type==="password"?"Показать ключ":"Скрыть ключ";});
  function addChatMessage(text,kind="system",title="Paperclip"){const node=document.createElement("div");node.className="chat-message "+kind;const head=document.createElement("strong");head.textContent=title;const body=document.createElement("p");body.textContent=text;node.append(head,body);$("chatLog").append(node);$("chatLog").scrollTop=$("chatLog").scrollHeight;}
- $("chatForm").addEventListener("submit",async event=>{event.preventDefault();const text=$("chatInput").value.trim(),org=$("chatOrg").value;if(!text||!org)return;const send=$("chatSend");send.disabled=true;addChatMessage(text,"user","Вы");try{const title=(text.split(/\r?\n/).map(x=>x.trim()).find(Boolean)||"Задача из чата").slice(0,200);const created=await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:org,title,description:text,priority:3})});$("chatInput").value="";addChatMessage("Задача создана и помещена в очередь. ID: "+created.task.id+"\nКоординатор Hermes сможет забрать её при успешном preflight и следующем цикле диспетчера. Следи за статусом в разделе «Задачи».","system","Задача принята");await refresh();}catch(e){addChatMessage("Не удалось создать задачу: "+e.message,"system","Ошибка");}finally{send.disabled=false;$("chatInput").focus();}});
+ async function loadChat(){if(!token)return;try{if(!chatThreadId){const listing=await api("/api/assistant/threads");const threads=listing.threads||[];if(threads.length){chatThreadId=threads[0].id;}else if($("chatOrg").value){const created=await api("/api/assistant/threads",{method:"POST",body:JSON.stringify({organization_id:$("chatOrg").value,title:"Новый диалог"})});chatThreadId=created.thread.id;}else{return;}}const result=await api("/api/assistant/threads/"+chatThreadId+"/messages");$("chatLog").replaceChildren();for(const m of result.messages||[]){addChatMessage(m.content,m.role==="user"?"user":"system",m.role==="user"?"Вы":"Paperclip");}const taskIds=[...new Set((result.messages||[]).map(m=>m.task_id).filter(Boolean))].slice(-8);for(const id of taskIds){try{const detail=await api("/api/assistant/tasks/"+id);const t=detail.task;let summary="Задача "+t.status+" · "+t.id;for(const run of detail.coordinator_runs||[]){if(run.output_text)summary+="\\n\\nРезультат Hermes: "+run.output_text;if(run.last_error)summary+="\\n\\nОшибка Hermes: "+run.last_error;}addChatMessage(summary,"system","Статус выполнения");}catch(e){addChatMessage("Не удалось прочитать статус задачи "+id+": "+e.message,"system","Статус");}}}catch(e){addChatMessage("Не удалось загрузить историю чата: "+e.message,"system","Ошибка");}}
+ $("chatForm").addEventListener("submit",async event=>{event.preventDefault();const text=$("chatInput").value.trim(),org=$("chatOrg").value;if(!text||!org)return;const send=$("chatSend");send.disabled=true;addChatMessage(text,"user","Вы");try{if(!chatThreadId){const thread=await api("/api/assistant/threads",{method:"POST",body:JSON.stringify({organization_id:org,title:"Новый диалог"})});chatThreadId=thread.thread.id;}await api("/api/assistant/threads/"+chatThreadId+"/messages",{method:"POST",body:JSON.stringify({content:text,priority:3})});$("chatInput").value="";await loadChat();await refresh();}catch(e){addChatMessage("Не удалось создать задачу: "+e.message,"system","Ошибка");}finally{send.disabled=false;$("chatInput").focus();}});
  $("chatInput").addEventListener("keydown",event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("chatForm").requestSubmit();}});
  $("taskForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:$("taskOrg").value,title:$("taskTitle").value,description:$("taskDescription").value,priority:Number($("priority").value)})});$("taskTitle").value="";$("taskDescription").value="";await refresh();msg("taskMsg","Задача создана","success");}catch(e){msg("taskMsg",e.message,"error");}});
  $("orgForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/organizations",{method:"POST",body:JSON.stringify({name:$("orgName").value})});$("orgName").value="";await refresh();msg("orgMsg","Организация создана","success");}catch(e){msg("orgMsg",e.message,"error");}});
