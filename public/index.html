@@ -65,7 +65,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
    <article class="card span-7"><div class="card-head"><h3>Компоненты системы</h3><small>Фактические проверки</small></div><div class="service-list">
     <div class="service"><div class="service-name"><span class="service-icon">CF</span>Cloudflare Worker</div><span id="workerStatus" class="pill">Не проверен</span></div>
     <div class="service"><div class="service-name"><span class="service-icon">DB</span>Cloudflare D1 / API</div><span id="dbStatus" class="pill">Не проверен</span></div>
-    <div class="service"><div class="service-name"><span class="service-icon">H</span>Hermes Bridge</div><span class="pill warn">Отдельная проверка</span></div>
+    <div class="service"><div class="service-name"><span class="service-icon">H</span>Hermes Bridge</div><span id="hermesStatus" class="pill warn">Не проверен</span></div>
     <div class="service"><div class="service-name"><span class="service-icon">AI</span>AI-провайдеры</div><span class="pill warn">Не подключены в UI</span></div>
     <div class="service"><div class="service-name"><span class="service-icon">T</span>Termux Bridge</div><span class="pill warn">Ещё не интегрирован</span></div>
    </div><p class="notice">Статусы Hermes, AI и Termux не имитируются: их интеграция будет добавлена отдельными этапами.</p></article>
@@ -105,7 +105,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
   <div class="page-head"><div><div class="eyebrow">Инфраструктура</div><h2>Подключения</h2><p>Интеграции будут включаться поэтапно</p></div></div>
   <div class="grid">
    <article class="card span-6"><div class="card-head"><h3>Cloudflare Control Plane</h3><span class="pill ok">Подключён</span></div><p class="small muted">Текущая сессия авторизована через HUB_ADMIN_TOKEN. Worker API и D1 доступны, пока проходит запрос обновления.</p></article>
-   <article class="card span-6"><div class="card-head"><h3>Hermes Agent</h3><span class="pill warn">Не проверен</span></div><p class="small muted">Следующий шаг: безопасная диагностика Hermes preflight без показа ключей.</p></article>
+   <article class="card span-6"><div class="card-head"><h3>Hermes Agent</h3><span id="hermesConnectionStatus" class="pill warn">Не проверен</span></div><p id="hermesDetail" class="small muted">Проверка доступности и разрешённых инструментов через защищённый preflight.</p></article>
    <article class="card span-6"><div class="card-head"><h3>AI-провайдеры</h3><span class="pill warn">Не подключены</span></div><p class="small muted">Планируемый пул: Gemini, Groq, Cloudflare Workers AI и дополнительные бесплатные маршруты после проверки условий.</p></article>
    <article class="card span-6"><div class="card-head"><h3>Termux Bridge</h3><span class="pill warn">Не подключён</span></div><p class="small muted">Локальный защищённый канал к телефону. Публичный shell endpoint создаваться не будет.</p></article>
    <article class="card span-12"><div class="card-head"><h3>Сессия</h3><span class="pill">Только текущая вкладка</span></div><p class="small muted">Административный токен не сохраняется в LocalStorage, IndexedDB или Service Worker cache. При перезагрузке страницы его нужно ввести повторно.</p><button id="logout" class="btn secondary">Отключиться</button></article>
@@ -139,6 +139,10 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  async function refresh(){
   const [o,a,t,e]=await Promise.all([api("/api/organizations"),api("/api/agents"),api("/api/tasks"),api("/api/events")]);
   const orgs=o.organizations||[],agents=a.agents||[],tasks=t.tasks||[],events=e.events||[];
+  const hermes=await fetch("/api/hermes/preflight",{headers:{"Authorization":"Bearer "+token},cache:"no-store"}).then(r=>r.json()).catch(()=>({ready:false,configured:false,reason:"request_failed"}));
+  const hermesLabel=hermes.ready?"Готов":(!hermes.configured?"Не настроен":"Проверка не пройдена");
+  for(const id of ["hermesStatus","hermesConnectionStatus"]){const el=$(id);if(el){el.textContent=hermesLabel;el.className="pill "+(hermes.ready?"ok":(!hermes.configured?"warn":"bad"));el.title=hermes.reason||"Hermes preflight";}}
+  if($("hermesDetail"))$("hermesDetail").textContent=hermes.ready?"HTTPS API доступен; набор инструментов прошёл проверку безопасности.":(!hermes.configured?"Секреты Hermes не настроены в Worker.":"Preflight не пройден: "+(hermes.reason||"неизвестная причина"));
   $("orgCount").textContent=orgs.length;$("agentCount").textContent=agents.length;$("taskCount").textContent=tasks.length;
   for(const id of ["taskOrg","agentOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
   renderList("orgs",orgs,x=>'<div class="item"><strong>'+esc(x.name)+'</strong><small>'+esc(x.id)+'</small></div>',"Организаций пока нет");
