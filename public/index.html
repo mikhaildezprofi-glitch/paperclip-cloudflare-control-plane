@@ -3,112 +3,176 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#101827">
-<title>Paperclip Control Plane</title>
+<meta name="theme-color" content="#0b1020">
+<meta name="description" content="Мобильный центр управления Paperclip, Hermes и агентами">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Paperclip Control Center</title>
 <style>
-:root{color-scheme:dark;--bg:#0b1220;--panel:#131e30;--panel2:#1a2940;--line:#263750;--text:#edf3fb;--muted:#9aabc2;--accent:#78a9ff;--green:#73d6ae;--red:#ff8f8f}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-header{padding:22px max(18px,calc((100vw - 1050px)/2));border-bottom:1px solid var(--line);background:#101827}
-h1{font-size:21px;margin:0}header p{margin:4px 0 0;color:var(--muted);font-size:13px}
-main{max-width:1050px;margin:auto;padding:18px;display:grid;gap:16px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
-h2{font-size:16px;margin:0 0 12px}.muted{color:var(--muted)}.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
-input,select,textarea,button{font:inherit;border-radius:9px;border:1px solid var(--line);padding:11px;background:var(--panel2);color:var(--text);min-width:0}
-input,select,textarea{width:100%}textarea{min-height:75px;resize:vertical}button{background:#244574;border-color:#315f9a;cursor:pointer;font-weight:600}button.secondary{background:var(--panel2);border-color:var(--line)}
-button:disabled{opacity:.5;cursor:not-allowed}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.field{display:grid;gap:5px;flex:1;min-width:150px}.field label{font-size:12px;color:var(--muted)}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{background:var(--panel2);border-radius:10px;padding:12px}.stat strong{font-size:23px;display:block}.stat span{font-size:12px;color:var(--muted)}
-.tabs{display:flex;gap:8px;overflow:auto}.tabs button{white-space:nowrap}.tabs button.active{background:#315f9a}
-.list{display:grid;gap:8px}.item{padding:11px;border:1px solid var(--line);border-radius:10px;background:#111b2b}.item strong{display:block}.item small{color:var(--muted)}
-.status{display:inline-block;padding:2px 8px;border-radius:20px;background:#263750;color:#c5d8f4;font-size:11px}
-.notice{color:var(--muted);font-size:13px}.error{color:var(--red)}.success{color:var(--green)}
-[hidden]{display:none!important}
-@media(max-width:680px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}main{padding:12px}.panel{padding:13px}}
+:root{color-scheme:dark;--bg:#090e1b;--surface:#111a2b;--surface2:#17243a;--surface3:#1d2d47;--line:#263752;--text:#eef4ff;--muted:#91a2bd;--accent:#8b9cff;--accent2:#687cf1;--green:#62d6a6;--yellow:#f3c978;--red:#ff858e;--radius:18px}
+*{box-sizing:border-box}html{min-height:100%;background:var(--bg)}body{margin:0;background:radial-gradient(ellipse at 85% -10%,#1d2a51 0,transparent 38%),var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+button,input,select,textarea{font:inherit}button{color:inherit;cursor:pointer}.shell{max-width:1120px;margin:auto;padding:0 16px}
+.topbar{position:sticky;top:0;z-index:5;background:#0b1220eF;backdrop-filter:blur(18px);border-bottom:1px solid #263752aa;padding:calc(12px + env(safe-area-inset-top)) 0 12px}
+.top-inner{display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:flex;align-items:center;gap:11px}.brand-mark{width:38px;height:38px;border-radius:13px;background:linear-gradient(145deg,#a4adff,#586be0);display:grid;place-items:center;color:#11172e;font-weight:900;font-size:20px;box-shadow:0 7px 25px #6577ed40}.brand h1{font-size:16px;line-height:1.2;margin:0;letter-spacing:.1px}.brand p{font-size:11px;color:var(--muted);margin:3px 0 0}.top-actions{display:flex;align-items:center;gap:8px}.connection{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:30px;padding:7px 10px;font-size:11px;color:var(--muted)}.dot{width:7px;height:7px;border-radius:50%;background:#66758d}.dot.ok{background:var(--green);box-shadow:0 0 10px #62d6a688}.icon-btn{width:36px;height:36px;border:1px solid var(--line);border-radius:12px;background:var(--surface);display:grid;place-items:center}
+main{padding-top:20px}.page-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin:4px 0 18px}.eyebrow{color:var(--accent);font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:1.4px}.page-head h2{font-size:25px;line-height:1.2;margin:4px 0}.page-head p{margin:0;color:var(--muted);font-size:13px}.date-label{font-size:11px;color:var(--muted);white-space:nowrap}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:13px}.card{background:linear-gradient(145deg,#151f32,#101827);border:1px solid var(--line);border-radius:var(--radius);padding:16px;min-width:0;box-shadow:0 12px 30px #00000016}.span-3{grid-column:span 3}.span-4{grid-column:span 4}.span-5{grid-column:span 5}.span-6{grid-column:span 6}.span-7{grid-column:span 7}.span-8{grid-column:span 8}.span-12{grid-column:span 12}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:13px}.card-head h3{font-size:13px;margin:0;font-weight:700}.card-head small{font-size:11px;color:var(--muted)}
+.metric{display:flex;align-items:center;justify-content:space-between;gap:8px}.metric strong{font-size:30px;letter-spacing:-1px;line-height:1.1}.metric-label{font-size:11px;color:var(--muted);margin-top:6px}.metric-icon{width:37px;height:37px;border-radius:13px;background:#28375b;color:#b5bdff;display:grid;place-items:center;font-size:17px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:30px;font-size:10px;font-weight:700;background:#26334a;color:#c5d2e8;white-space:nowrap}.pill.ok{background:#173a35;color:#7be0b8}.pill.warn{background:#493a25;color:#f4cf87}.pill.bad{background:#482932;color:#ff9aa1}.muted{color:var(--muted)}.small{font-size:11px}
+.service-list,.feed,.list{display:grid;gap:9px}.service{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #26375288}.service:last-child{border-bottom:0;padding-bottom:0}.service-name{display:flex;align-items:center;gap:9px;font-size:12px}.service-icon{width:29px;height:29px;border-radius:10px;background:var(--surface3);display:grid;place-items:center;color:#c3caff;font-size:12px;font-weight:800}
+.progress{height:6px;border-radius:10px;background:#29364b;overflow:hidden;margin-top:10px}.progress span{display:block;height:100%;width:0;background:linear-gradient(90deg,#7788ff,#a3aaff);border-radius:10px}
+.feed-item,.item{background:#111b2c;border:1px solid #273852;border-radius:13px;padding:12px}.feed-item strong,.item strong{display:block;font-size:12px}.feed-item p,.item p{margin:5px 0 0;color:var(--muted);font-size:11px;overflow-wrap:anywhere}.feed-item small,.item small{color:var(--muted);font-size:10px}
+.section-title{font-size:17px;margin:0 0 13px}.field{display:grid;gap:5px;min-width:0}.field label{font-size:11px;color:var(--muted)}input,select,textarea{width:100%;min-width:0;border:1px solid var(--line);border-radius:11px;background:#0d1626;color:var(--text);padding:11px 12px;outline:none}input:focus,select:focus,textarea:focus{border-color:var(--accent)}textarea{min-height:86px;resize:vertical}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.full{grid-column:1/-1}
+.btn{border:1px solid #596be1;background:linear-gradient(135deg,#7888ff,#586ce0);color:#fff;padding:10px 14px;border-radius:11px;font-size:12px;font-weight:750}.btn.secondary{background:#1a2940;border-color:var(--line);color:#dce6fa}.btn:disabled{opacity:.55;cursor:wait}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.notice{font-size:11px;color:var(--muted);margin:10px 0 0}.success{color:var(--green)}.error{color:var(--red)}
+.tabs{display:none}.view[hidden],section[hidden]{display:none!important}
+.item{display:flex;flex-direction:column;gap:7px}.item .row select{flex:1}.item .row button{flex-shrink:0}
+.bottom-nav{position:fixed;z-index:10;bottom:0;left:0;right:0;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:#0d1524ed;border-top:1px solid #2b3b57;backdrop-filter:blur(20px);display:grid;grid-template-columns:repeat(5,1fr);gap:3px}
+.nav-btn{border:0;background:transparent;color:#8292ad;border-radius:12px;padding:7px 2px 5px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;font-weight:650}.nav-btn .nav-icon{font-size:17px;line-height:1.2}.nav-btn.active{color:#b8c0ff;background:#263253}
+.auth-wrap{max-width:470px;margin:8vh auto}.auth-logo{text-align:center;margin-bottom:18px}.auth-logo .brand-mark{margin:0 auto 12px;width:52px;height:52px;font-size:25px}.auth-logo h2{margin:0;font-size:22px}.auth-logo p{color:var(--muted);font-size:12px}
+.empty{padding:16px;text-align:center;color:var(--muted);font-size:12px;border:1px dashed #34445f;border-radius:12px}
+@media(min-width:760px){body{padding-bottom:24px}.bottom-nav{position:static;max-width:1120px;margin:22px auto 0;border:1px solid var(--line);border-radius:16px;padding:7px;grid-template-columns:repeat(5,1fr)}.nav-btn{flex-direction:row;justify-content:center;gap:8px;font-size:12px;padding:10px}.nav-btn .nav-icon{font-size:15px}.topbar{padding-top:14px}.span-3{grid-column:span 3}}
+@media(max-width:700px){.span-3,.span-4,.span-5,.span-6,.span-7,.span-8{grid-column:span 6}.span-12{grid-column:span 12}.page-head h2{font-size:22px}.date-label{display:none}}
+@media(max-width:420px){.shell{padding:0 12px}.grid{gap:9px}.card{padding:13px;border-radius:15px}.span-3,.span-4,.span-5,.span-6,.span-7,.span-8{grid-column:span 6}.metric strong{font-size:26px}.connection{padding:6px 8px}.brand h1{font-size:14px}}
 </style>
 </head>
 <body>
-<header><h1>Paperclip Control Plane</h1><p>Облачная диспетчерская · ранняя версия</p></header>
-<main>
-<section class="panel" id="auth">
-<h2>Подключение администратора</h2>
-<div class="row"><div class="field"><label for="token">Токен доступа</label><input id="token" type="password" autocomplete="off" placeholder="HUB_ADMIN_TOKEN"></div><button id="connect">Подключить</button></div>
-<p class="notice">Токен хранится только в памяти этой вкладки и не отправляется никуда, кроме вашего Worker API.</p>
-<div id="authMsg" class="notice" role="status"></div>
+<header class="topbar">
+ <div class="shell top-inner">
+  <div class="brand"><div class="brand-mark">P</div><div><h1>Paperclip Control</h1><p>Мобильный центр управления</p></div></div>
+  <div class="top-actions"><div class="connection"><span id="connectionDot" class="dot"></span><span id="connectionText">Не подключено</span></div><button class="icon-btn" id="refreshBtn" aria-label="Обновить" title="Обновить">↻</button></div>
+ </div>
+</header>
+<main class="shell">
+<section id="auth" class="auth-wrap">
+ <div class="auth-logo"><div class="brand-mark">P</div><h2>Вход в диспетчерскую</h2><p>Подключение к вашему Paperclip Control Plane</p></div>
+ <div class="card">
+  <div class="field"><label for="token">Административный токен</label><input id="token" type="password" autocomplete="off" placeholder="HUB_ADMIN_TOKEN"></div>
+  <div class="row" style="margin-top:12px"><button id="connect" class="btn" style="width:100%">Подключиться</button></div>
+  <p class="notice">Токен хранится только в памяти вкладки и отправляется только вашему Worker. Не вставляйте его в публичные чаты.</p>
+  <p id="authMsg" class="notice" role="status"></p>
+ </div>
 </section>
 <div id="app" hidden>
-<section class="stats">
-<div class="stat"><strong id="orgCount">0</strong><span>Организаций</span></div>
-<div class="stat"><strong id="agentCount">0</strong><span>Агентов</span></div>
-<div class="stat"><strong id="taskCount">0</strong><span>Задач</span></div>
-</section>
-<nav class="tabs">
-<button class="active" data-tab="tasks">Задачи</button><button class="secondary" data-tab="orgs">Организации</button><button class="secondary" data-tab="agents">Агенты</button><button class="secondary" data-tab="events">Журнал</button>
-</nav>
-<section class="panel" id="tab-tasks">
-<h2>Новая задача</h2>
-<form id="taskForm" class="grid">
-<div class="field"><label for="taskOrg">Организация</label><select id="taskOrg" required></select></div>
-<div class="field"><label for="taskTitle">Название</label><input id="taskTitle" maxlength="200" required placeholder="Например, проверить сборщик"></div>
-<div class="field"><label for="priority">Приоритет</label><select id="priority"><option value="3">Обычный</option><option value="1">Критический</option><option value="2">Высокий</option><option value="4">Низкий</option><option value="5">Минимальный</option></select></div>
-<div class="field" style="grid-column:1/-1"><label for="taskDescription">Описание</label><textarea id="taskDescription" maxlength="10000" placeholder="Что требуется выполнить"></textarea></div>
-<div><button type="submit">Создать задачу</button></div>
-</form>
-<p id="taskMsg" class="notice" role="status"></p><h2>Последние задачи</h2><div id="tasks" class="list"></div>
-</section>
-<section class="panel" id="tab-orgs" hidden>
-<h2>Организации</h2><form id="orgForm" class="row"><div class="field"><label for="orgName">Название организации</label><input id="orgName" maxlength="120" required placeholder="Главная организация"></div><button>Добавить</button></form>
-<p id="orgMsg" class="notice" role="status"></p><div id="orgs" class="list"></div>
-</section>
-<section class="panel" id="tab-agents" hidden>
-<h2>Регистрация агента</h2><form id="agentForm" class="grid">
-<div class="field"><label for="agentOrg">Организация</label><select id="agentOrg" required></select></div>
-<div class="field"><label for="agentName">Имя агента</label><input id="agentName" maxlength="120" required placeholder="Hermes"></div>
-<div class="field"><label for="agentRole">Роль</label><select id="agentRole"><option value="coordinator">Координатор</option><option value="worker">Исполнитель</option></select></div>
-<div class="field"><label for="agentProvider">Провайдер</label><select id="agentProvider"><option value="hermes">Hermes</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="external">Внешний агент</option></select></div>
-<div><button>Добавить агента</button></div></form><p id="agentMsg" class="notice" role="status"></p>
-<div id="agentTokenPanel" class="item" hidden><strong>Ключ нового агента</strong><p class="notice">Показывается только сейчас. Скопируйте и передайте только этому агенту. Повторно получить ключ нельзя.</p><input id="agentTokenOutput" type="text" readonly autocomplete="off"><p class="notice">Координатор получает основные задачи и создаёт подзадачи. Исполнитель получает только подзадачи.</p><p class="notice">Протокол: GET /agent/task · POST /agent/heartbeat · POST /agent/tasks/:id/complete</p></div>
-<div id="agents" class="list"></div>
-</section>
-<section class="panel" id="tab-events" hidden><h2>Журнал событий</h2><div id="events" class="list"></div></section>
-<p class="notice">Версия 0.2 · планировщик назначает задачи раз в минуту после развёртывания с активным Cron Trigger. Модельные провайдеры пока не подключены.</p>
+ <section id="view-overview" class="view">
+  <div class="page-head"><div><div class="eyebrow">Обзор системы</div><h2>Рабочая панель</h2><p>Состояние вашей агентной инфраструктуры</p></div><div class="date-label">PAPERCLIP · CONTROL PLANE</div></div>
+  <div class="grid">
+   <article class="card span-3"><div class="card-head"><h3>Организации</h3><span class="metric-icon">⌂</span></div><div class="metric"><strong id="orgCount">0</strong><span class="pill">D1</span></div><div class="metric-label">Зарегистрировано</div></article>
+   <article class="card span-3"><div class="card-head"><h3>Агенты</h3><span class="metric-icon">◈</span></div><div class="metric"><strong id="agentCount">0</strong><span class="pill">POOL</span></div><div class="metric-label">Всего зарегистрировано</div></article>
+   <article class="card span-3"><div class="card-head"><h3>Задачи</h3><span class="metric-icon">▤</span></div><div class="metric"><strong id="taskCount">0</strong><span class="pill">QUEUE</span></div><div class="metric-label">Всего задач</div></article>
+   <article class="card span-3"><div class="card-head"><h3>Состояние API</h3><span class="metric-icon">⌁</span></div><div class="metric"><strong style="font-size:19px" id="apiState">—</strong><span id="apiPill" class="pill">ОЖИДАНИЕ</span></div><div class="metric-label">Последняя проверка</div></article>
+   <article class="card span-7"><div class="card-head"><h3>Компоненты системы</h3><small>Фактические проверки</small></div><div class="service-list">
+    <div class="service"><div class="service-name"><span class="service-icon">CF</span>Cloudflare Worker</div><span id="workerStatus" class="pill">Не проверен</span></div>
+    <div class="service"><div class="service-name"><span class="service-icon">DB</span>Cloudflare D1 / API</div><span id="dbStatus" class="pill">Не проверен</span></div>
+    <div class="service"><div class="service-name"><span class="service-icon">H</span>Hermes Bridge</div><span class="pill warn">Отдельная проверка</span></div>
+    <div class="service"><div class="service-name"><span class="service-icon">AI</span>AI-провайдеры</div><span class="pill warn">Не подключены в UI</span></div>
+    <div class="service"><div class="service-name"><span class="service-icon">T</span>Termux Bridge</div><span class="pill warn">Ещё не интегрирован</span></div>
+   </div><p class="notice">Статусы Hermes, AI и Termux не имитируются: их интеграция будет добавлена отдельными этапами.</p></article>
+   <article class="card span-5"><div class="card-head"><h3>Быстрые действия</h3><small>Управление</small></div><div class="service-list">
+    <button class="btn secondary" data-goto="tasks">＋ Создать задачу</button><button class="btn secondary" data-goto="agents">◈ Управление агентами</button><button class="btn secondary" data-goto="connections">⌁ Подключения и настройки</button>
+   </div></article>
+   <article class="card span-12"><div class="card-head"><h3>Последние события</h3><button class="btn secondary" data-goto="events">Весь журнал</button></div><div id="overviewEvents" class="feed"><div class="empty">События появятся после подключения</div></div></article>
+  </div>
+ </section>
+ <section id="view-tasks" class="view" hidden>
+  <div class="page-head"><div><div class="eyebrow">Оркестрация</div><h2>Задачи</h2><p>Создание и контроль выполнения</p></div></div>
+  <div class="card"><h3 class="section-title">Новая задача</h3><form id="taskForm" class="form-grid">
+   <div class="field"><label for="taskOrg">Организация</label><select id="taskOrg" required></select></div>
+   <div class="field"><label for="priority">Приоритет</label><select id="priority"><option value="3">Обычный</option><option value="1">Критический</option><option value="2">Высокий</option><option value="4">Низкий</option><option value="5">Минимальный</option></select></div>
+   <div class="field full"><label for="taskTitle">Название</label><input id="taskTitle" maxlength="200" required placeholder="Например, проверить интеграцию"></div>
+   <div class="field full"><label for="taskDescription">Описание</label><textarea id="taskDescription" maxlength="10000" placeholder="Что требуется выполнить"></textarea></div>
+   <div class="full"><button class="btn" type="submit">Создать задачу</button><p id="taskMsg" class="notice" role="status"></p></div>
+  </form></div>
+  <div class="card" style="margin-top:13px"><div class="card-head"><h3>Список задач</h3><small>Обновляется автоматически</small></div><div id="tasks" class="list"></div></div>
+ </section>
+ <section id="view-agents" class="view" hidden>
+  <div class="page-head"><div><div class="eyebrow">Исполнители</div><h2>Агенты</h2><p>Регистрация и контроль рабочих ролей</p></div></div>
+  <div class="card"><h3 class="section-title">Добавить агента</h3><form id="agentForm" class="form-grid">
+   <div class="field"><label for="agentOrg">Организация</label><select id="agentOrg" required></select></div>
+   <div class="field"><label for="agentRole">Роль</label><select id="agentRole"><option value="coordinator">Координатор</option><option value="worker">Исполнитель</option></select></div>
+   <div class="field"><label for="agentName">Имя</label><input id="agentName" maxlength="120" required placeholder="Research Agent"></div>
+   <div class="field"><label for="agentProvider">Провайдер</label><select id="agentProvider"><option value="hermes">Hermes</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="external">Внешний агент</option></select></div>
+   <div class="full"><button class="btn" type="submit">Зарегистрировать агента</button><p id="agentMsg" class="notice" role="status"></p></div>
+  </form>
+  <div id="agentTokenPanel" class="item" hidden style="margin-top:12px"><strong>Ключ нового агента</strong><p>Показывается только один раз. Сохраните его в защищённом хранилище агента.</p><input id="agentTokenOutput" type="password" readonly autocomplete="off"><button id="revealAgentToken" class="btn secondary" type="button">Показать ключ</button></div></div>
+  <div class="card" style="margin-top:13px"><div class="card-head"><h3>Реестр агентов</h3><small>Статусы из D1</small></div><div id="agents" class="list"></div></div>
+ </section>
+ <section id="view-events" class="view" hidden>
+  <div class="page-head"><div><div class="eyebrow">Наблюдаемость</div><h2>Журнал событий</h2><p>История изменений и выполнения</p></div></div><div class="card"><div id="events" class="list"></div></div>
+ </section>
+ <section id="view-connections" class="view" hidden>
+  <div class="page-head"><div><div class="eyebrow">Инфраструктура</div><h2>Подключения</h2><p>Интеграции будут включаться поэтапно</p></div></div>
+  <div class="grid">
+   <article class="card span-6"><div class="card-head"><h3>Cloudflare Control Plane</h3><span class="pill ok">Подключён</span></div><p class="small muted">Текущая сессия авторизована через HUB_ADMIN_TOKEN. Worker API и D1 доступны, пока проходит запрос обновления.</p></article>
+   <article class="card span-6"><div class="card-head"><h3>Hermes Agent</h3><span class="pill warn">Не проверен</span></div><p class="small muted">Следующий шаг: безопасная диагностика Hermes preflight без показа ключей.</p></article>
+   <article class="card span-6"><div class="card-head"><h3>AI-провайдеры</h3><span class="pill warn">Не подключены</span></div><p class="small muted">Планируемый пул: Gemini, Groq, Cloudflare Workers AI и дополнительные бесплатные маршруты после проверки условий.</p></article>
+   <article class="card span-6"><div class="card-head"><h3>Termux Bridge</h3><span class="pill warn">Не подключён</span></div><p class="small muted">Локальный защищённый канал к телефону. Публичный shell endpoint создаваться не будет.</p></article>
+   <article class="card span-12"><div class="card-head"><h3>Сессия</h3><span class="pill">Только текущая вкладка</span></div><p class="small muted">Административный токен не сохраняется в LocalStorage, IndexedDB или Service Worker cache. При перезагрузке страницы его нужно ввести повторно.</p><button id="logout" class="btn secondary">Отключиться</button></article>
+  </div>
+ </section>
 </div>
 </main>
+<nav class="bottom-nav" id="bottomNav" hidden aria-label="Основная навигация">
+ <button class="nav-btn active" data-view="overview"><span class="nav-icon">⌂</span>Главная</button>
+ <button class="nav-btn" data-view="tasks"><span class="nav-icon">▤</span>Задачи</button>
+ <button class="nav-btn" data-view="agents"><span class="nav-icon">◈</span>Агенты</button>
+ <button class="nav-btn" data-view="events"><span class="nav-icon">≋</span>Журнал</button>
+ <button class="nav-btn" data-view="connections"><span class="nav-icon">⌁</span>Связь</button>
+</nav>
 <script>
 (() => {
  let token = "";
- const $ = (id) => document.getElementById(id);
- const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
- async function api(path, options={}) {
-   const response = await fetch(path, {...options, headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(options.headers||{})}});
-   const data = await response.json().catch(()=>({}));
-   if (!response.ok) throw new Error(data.error || "HTTP "+response.status);
-   return data;
+ let refreshTimer = null;
+ const $ = id => document.getElementById(id);
+ const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+ async function api(path,options={}) {
+  const response=await fetch(path,{...options,headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok) throw new Error(data.error||"HTTP "+response.status);
+  return data;
  }
- function msg(id,text,kind="notice"){ $(id).textContent=text; $(id).className=kind; }
- function renderList(id,items,mapper,empty){ $(id).innerHTML=items.length?items.map(mapper).join(""):'<p class="notice">'+empty+'</p>'; }
+ function msg(id,text,kind="notice"){const el=$(id);if(el){el.textContent=text;el.className="notice "+kind;}}
+ function renderList(id,items,mapper,empty){$(id).innerHTML=items.length?items.map(mapper).join(""):'<div class="empty">'+empty+'</div>';}
+ function setConnected(yes){$("connectionDot").className="dot"+(yes?" ok":"");$("connectionText").textContent=yes?"API подключён":"Не подключено";$("apiState").textContent=yes?"Online":"Offline";$("apiPill").className="pill "+(yes?"ok":"bad");$("apiPill").textContent=yes?"ДОСТУПЕН":"ОШИБКА";$("workerStatus").className="pill "+(yes?"ok":"bad");$("workerStatus").textContent=yes?"Доступен":"Ошибка";$("dbStatus").className="pill "+(yes?"ok":"bad");$("dbStatus").textContent=yes?"Запросы успешны":"Ошибка запроса";}
+ function showView(name){document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="view-"+name);document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===name));}
  async function refresh(){
-   const [o,a,t,e]=await Promise.all([api("/api/organizations"),api("/api/agents"),api("/api/tasks"),api("/api/events")]);
-   const orgs=o.organizations||[], agents=a.agents||[], tasks=t.tasks||[], events=e.events||[];
-   $("orgCount").textContent=orgs.length;$("agentCount").textContent=agents.length;$("taskCount").textContent=tasks.length;
-   for(const id of ["taskOrg","agentOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
-   renderList("orgs",orgs,x=>'<div class="item"><strong>'+esc(x.name)+'</strong><small>'+esc(x.id)+'</small></div>',"Организаций пока нет");
-   renderList("agents",agents,x=>'<div class="item"><strong>'+esc(x.name)+' <span class="status">'+esc(x.status)+'</span></strong><small>'+esc(x.role)+' · '+esc(x.provider)+'</small></div>',"Агенты ещё не зарегистрированы");
-   renderList("tasks",tasks,x=>{const choices=agents.filter(a=>a.organization_id===x.organization_id&&a.status==="idle"&&a.role===(x.task_depth===0?"coordinator":"worker"));const assign=x.status==="queued"&&!x.assigned_agent_id&&choices.length?'<div class="row"><select data-agent-for="'+esc(x.id)+'">'+choices.map(a=>'<option value="'+esc(a.id)+'">'+esc(a.name)+'</option>').join("")+'</select><button class="secondary" data-assign="'+esc(x.id)+'">Назначить</button></div>':(x.assigned_agent_id?'<small>Агент: '+esc(agents.find(a=>a.id===x.assigned_agent_id)?.name||x.assigned_agent_id)+'</small>':"");const finish=x.status==="running"?'<div class="row"><button class="secondary" data-finish="'+esc(x.id)+'" data-outcome="succeeded">Успешно</button><button class="secondary" data-finish="'+esc(x.id)+'" data-outcome="failed">Ошибка</button></div>':"";return '<div class="item"><strong>'+esc(x.title)+' <span class="status">'+esc(x.status)+'</span></strong><small>Приоритет '+esc(x.priority)+' · '+esc(x.created_at)+'</small><p>'+esc(x.description)+'</p>'+assign+finish+'</div>'; },"Задач пока нет");
-   renderList("events",events,x=>'<div class="item"><strong>'+esc(x.task_title)+' · '+esc(x.event_type)+'</strong><small>'+esc(x.created_at)+'</small><p>'+esc(x.message)+'</p></div>',"Событий пока нет");
+  const [o,a,t,e]=await Promise.all([api("/api/organizations"),api("/api/agents"),api("/api/tasks"),api("/api/events")]);
+  const orgs=o.organizations||[],agents=a.agents||[],tasks=t.tasks||[],events=e.events||[];
+  $("orgCount").textContent=orgs.length;$("agentCount").textContent=agents.length;$("taskCount").textContent=tasks.length;
+  for(const id of ["taskOrg","agentOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
+  renderList("orgs",orgs,x=>'<div class="item"><strong>'+esc(x.name)+'</strong><small>'+esc(x.id)+'</small></div>',"Организаций пока нет");
+  renderList("agents",agents,x=>'<div class="item"><strong>'+esc(x.name)+' <span class="pill">'+esc(x.status)+'</span></strong><small>'+esc(x.role)+' · '+esc(x.provider)+'</small></div>',"Агенты ещё не зарегистрированы");
+  renderList("tasks",tasks,x=>{
+   const choices=agents.filter(a=>a.organization_id===x.organization_id&&a.status==="idle"&&a.role===(x.task_depth===0?"coordinator":"worker"));
+   const assign=x.status==="queued"&&!x.assigned_agent_id&&choices.length?'<div class="row"><select data-agent-for="'+esc(x.id)+'">'+choices.map(a=>'<option value="'+esc(a.id)+'">'+esc(a.name)+'</option>').join("")+'</select><button class="btn secondary" data-assign="'+esc(x.id)+'">Назначить</button></div>':(x.assigned_agent_id?'<small>Агент: '+esc(agents.find(a=>a.id===x.assigned_agent_id)?.name||x.assigned_agent_id)+'</small>':"");
+   const finish=x.status==="running"?'<div class="row"><button class="btn secondary" data-finish="'+esc(x.id)+'" data-outcome="succeeded">Успешно</button><button class="btn secondary" data-finish="'+esc(x.id)+'" data-outcome="failed">Ошибка</button></div>':"";
+   return '<div class="item"><strong>'+esc(x.title)+' <span class="pill">'+esc(x.status)+'</span></strong><small>Приоритет '+esc(x.priority)+' · '+esc(x.created_at)+'</small><p>'+esc(x.description)+'</p>'+assign+finish+'</div>';
+  },"Задач пока нет");
+  const eventHtml=events.slice(0,5).map(x=>'<div class="feed-item"><strong>'+esc(x.task_title)+' · '+esc(x.event_type)+'</strong><small>'+esc(x.created_at)+'</small><p>'+esc(x.message)+'</p></div>');
+  $("overviewEvents").innerHTML=eventHtml.length?eventHtml.join(""):'<div class="empty">Событий пока нет</div>';
+  renderList("events",events,x=>'<div class="item"><strong>'+esc(x.task_title)+' · '+esc(x.event_type)+'</strong><small>'+esc(x.created_at)+'</small><p>'+esc(x.message)+'</p></div>',"Событий пока нет");
+  setConnected(true);
  }
- $("connect").addEventListener("click",async()=>{
-   token=$("token").value.trim(); if(!token){msg("authMsg","Введите токен администратора","error");return;}
-   try{await refresh();$("auth").hidden=true;$("app").hidden=false;}
-   catch(e){token="";msg("authMsg","Не удалось подключиться: "+e.message,"error");}
- });
- document.querySelectorAll("[data-tab]").forEach(button=>button.addEventListener("click",()=>{
-   document.querySelectorAll("[data-tab]").forEach(b=>{b.classList.toggle("active",b===button);b.classList.toggle("secondary",b!==button);});
-   ["tasks","orgs","agents","events"].forEach(name=>$("tab-"+name).hidden=name!==button.dataset.tab);
- }));
- $("orgForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/organizations",{method:"POST",body:JSON.stringify({name:$("orgName").value})});$("orgName").value="";await refresh();msg("orgMsg","Организация добавлена","success");}catch(e){msg("orgMsg",e.message,"error");}});
- $("agentForm").addEventListener("submit",async event=>{event.preventDefault();try{const created=await api("/api/agents",{method:"POST",body:JSON.stringify({organization_id:$("agentOrg").value,name:$("agentName").value,role:$("agentRole").value,provider:$("agentProvider").value})});$("agentName").value="";$("agentTokenOutput").value=created.agent_token;$("agentTokenPanel").hidden=false;await refresh();msg("agentMsg","Агент зарегистрирован. Сохраните его ключ сейчас.","success");}catch(e){msg("agentMsg",e.message,"error");}});
+ async function connect(){
+  token=$("token").value.trim();if(!token){msg("authMsg","Введите административный токен","error");return;}
+  $("connect").disabled=true;
+  try{await refresh();$("auth").hidden=true;$("app").hidden=false;$("bottomNav").hidden=false;showView("overview");$("token").value="";msg("authMsg","");if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(document.visibilityState==="visible")refresh().catch(()=>setConnected(false));},30000);}
+  catch(e){token="";setConnected(false);msg("authMsg","Не удалось подключиться: "+e.message,"error");}
+  finally{$("connect").disabled=false;}
+ }
+ $("connect").addEventListener("click",connect);
+ $("token").addEventListener("keydown",e=>{if(e.key==="Enter")connect();});
+ document.querySelectorAll("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
+ document.querySelectorAll("[data-goto]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.goto)));
+ $("refreshBtn").addEventListener("click",()=>{if(token)refresh().catch(e=>{setConnected(false);msg("taskMsg",e.message,"error");});});
+ $("logout").addEventListener("click",()=>{token="";if(refreshTimer)clearInterval(refreshTimer);$("app").hidden=true;$("bottomNav").hidden=true;$("auth").hidden=false;setConnected(false);});
+ $("agentTokenOutput").addEventListener("click",e=>e.target.select());
+ $("revealAgentToken").addEventListener("click",()=>{const el=$("agentTokenOutput");el.type=el.type==="password"?"text":"password";$("revealAgentToken").textContent=el.type==="password"?"Показать ключ":"Скрыть ключ";});
  $("taskForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:$("taskOrg").value,title:$("taskTitle").value,description:$("taskDescription").value,priority:Number($("priority").value)})});$("taskTitle").value="";$("taskDescription").value="";await refresh();msg("taskMsg","Задача создана","success");}catch(e){msg("taskMsg",e.message,"error");}});
+ $("agentForm").addEventListener("submit",async event=>{event.preventDefault();try{const created=await api("/api/agents",{method:"POST",body:JSON.stringify({organization_id:$("agentOrg").value,name:$("agentName").value,role:$("agentRole").value,provider:$("agentProvider").value})});$("agentName").value="";$("agentTokenOutput").value=created.agent_token;$("agentTokenOutput").type="password";$("agentTokenPanel").hidden=false;$("revealAgentToken").textContent="Показать ключ";await refresh();msg("agentMsg","Агент зарегистрирован. Сохраните его ключ сейчас.","success");}catch(e){msg("agentMsg",e.message,"error");}});
  $("tasks").addEventListener("click",async event=>{const button=event.target.closest("[data-assign],[data-finish]");if(!button)return;const taskId=button.dataset.assign||button.dataset.finish;button.disabled=true;try{if(button.dataset.assign){const select=$("tasks").querySelector('[data-agent-for="'+CSS.escape(taskId)+'"]');await api("/api/tasks/"+taskId+"/assign",{method:"POST",body:JSON.stringify({agent_id:select.value})});msg("taskMsg","Задача назначена агенту","success");}else{await api("/api/tasks/"+taskId+"/finish",{method:"POST",body:JSON.stringify({status:button.dataset.outcome})});msg("taskMsg","Статус задачи обновлён","success");}await refresh();}catch(e){msg("taskMsg",e.message,"error");button.disabled=false;}});
+ if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}
 })();
 </script>
 </body></html>
