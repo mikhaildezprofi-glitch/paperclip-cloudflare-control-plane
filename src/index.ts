@@ -353,11 +353,17 @@ async function checkHermesSafety(env: Env): Promise<Response> {
 
     const capabilities: unknown = await capabilitiesResponse.json();
     const toolsetsPayload: unknown = await toolsetsResponse.json();
+    const toolsetsRecord = toolsetsPayload !== null && typeof toolsetsPayload === "object" && !Array.isArray(toolsetsPayload)
+      ? toolsetsPayload as JsonRecord
+      : null;
     const toolsets = Array.isArray(toolsetsPayload)
       ? toolsetsPayload
-      : toolsetsPayload !== null && typeof toolsetsPayload === "object" && Array.isArray((toolsetsPayload as JsonRecord).toolsets)
-        ? (toolsetsPayload as { toolsets: unknown[] }).toolsets
-        : null;
+      : toolsetsRecord && toolsetsRecord.object === "list" &&
+          toolsetsRecord.platform === "api_server" && Array.isArray(toolsetsRecord.data)
+        ? toolsetsRecord.data
+        : toolsetsRecord && Array.isArray(toolsetsRecord.toolsets)
+          ? toolsetsRecord.toolsets
+          : null;
 
     const capabilityRecord = capabilities !== null && typeof capabilities === "object"
       ? capabilities as JsonRecord
