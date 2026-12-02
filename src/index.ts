@@ -18,6 +18,7 @@ export interface Env {
   APP_ENV?: string;
   HERMES_API_URL?: string;
   HERMES_API_KEY?: string;
+  PAPERCLIP_ASSISTANT_TOKEN?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -606,6 +607,110 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       "SELECT e.id, e.task_id, e.event_type, e.message, e.created_at, t.title AS task_title FROM task_events e JOIN tasks t ON t.id = e.task_id ORDER BY e.created_at DESC LIMIT 100"
     ).all();
     return json({ events: result.results ?? [] });
+  }
+
+  const assistantRoute = url.pathname.startsWith("/api/assistant/");
+  if (assistantRoute) {
+    const supplied = request.headers.get("authorization") ?? "";
+    const assistantAuthorized = Boolean(env.PAPERCLIP_ASSISTANT_TOKEN) &&
+      supplied === `Bearer ${env.PAPERCLIP_ASSISTANT_TOKEN}`;
+    if (!assistantAuthorized && !isAuthorized(request, env)) {
+      return json({ error: env.PAPERCLIP_ASSISTANT_TOKEN ? "unauthorized" : "assistant_api_not_configured" }, env.PAPERCLIP_ASSISTANT_TOKEN ? 401 : 503);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/assistant/threads") {
+      const result = await env.DB.prepare(
+        "SELECT id, organization_id, title, created_at, updated_at FROM assistant_threads ORDER BY updated_at DESC LIMIT 50"
+      ).all();
+      return json({ threads: result.results ?? [] });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/assistant/threads") {
+      const body = await readJson(request);
+      const organizationId = typeof body?.organization_id === "string" ? body.organization_id.trim() : "";
+      const title = typeof body?.title === "string" ? body.title.trim().slice(0, 200) : "Новый диалог";
+      if (!organizationId) return json({ error: "organization_id_required" }, 400);
+      const id = makeId();
+      const created = await env.DB.prepare(
+        "INSERT INTO assistant_threads (id, organization_id, title) SELECT ?, id, ? FROM organizations WHERE id = ?"
+      ).bind(id, title || "Новый диалог", organizationId).run();
+      if ((created.meta?.changes ?? 0) !== 1) return json({ error: "organization_not_found" }, 404);
+      return json({ thread: { id, organization_id: organizationId, title: title || "Новый диалог" } }, 201);
+    }
+
+    const threadMessagesMatch = url.pathname.match(/^\/api\/assistant\/threads\/([0-9a-f-]{36})\/messages$/i);
+    if (threadMessagesMatch && request.method === "GET") {
+      const thread = await env.DB.prepare("SELECT id FROM assistant_threads WHERE id = ?")
+        .bind(threadMessagesMatch[1]).first<{ id: string }>();
+      if (!thread) return json({ error: "thread_not_found" }, 404);
+      const result = await env.DB.prepare(
+        "SELECT id, role, content, task_id, created_at FROM assistant_messages WHERE thread_id = ? ORDER BY created_at ASC LIMIT 200"
+      ).bind(thread.id).all();
+      return json({ messages: result.results ?? [] });
+    }
+
+    if (threadMessagesMatch && request.method === "POST") {
+      const body = await readJson(request);
+      const content = typeof body?.content === "string" ? body.content.trim() : "";
+      const priority = Number.isInteger(body?.priority) ? Number(body.priority) : 3;
+      if (!content || content.length > 10000) return json({ error: "invalid_message_content" }, 400);
+      if (priority < 1 || priority > 5) return json({ error: "invalid_priority" }, 400);
+      const thread = await env.DB.prepare(
+        "SELECT id, organization_id FROM assistant_threads WHERE id = ?"
+      ).bind(threadMessagesMatch[1]).first<{ id: string; organization_id: string }>();
+      if (!thread) return json({ error: "thread_not_found" }, 404);
+      const taskId = makeId();
+      const userMessageId = makeId();
+      const assistantMessageId = makeId();
+      const title = (content.split(/\\r?\\n/).map(line => line.trim()).find(Boolean) || "Задача из чата").slice(0, 200);
+      try {
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) VALUES (?, ?, ?, ?, ?)")
+            .bind(taskId, thread.organization_id, title, content, priority),
+          env.DB.prepare("INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'created', 'Задача создана из чата ассистента')")
+            .bind(makeId(), taskId),
+          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'user', ?, ?)")
+            .bind(userMessageId, thread.id, content, taskId),
+          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'assistant', ?, ?)")
+            .bind(assistantMessageId, thread.id, "Запрос принят. Задача помещена в очередь Paperclip. Выполнение и итоговый отчёт можно получить по ID задачи.", taskId),
+          env.DB.prepare("UPDATE assistant_threads SET title = CASE WHEN title = 'Новый диалог' THEN ? ELSE title END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
+            .bind(title, thread.id)
+        ]);
+      } catch {
+        return json({ error: "assistant_message_create_failed" }, 400);
+      }
+      return json({
+        thread_id: thread.id,
+        task: { id: taskId, organization_id: thread.organization_id, title, status: "queued" },
+        messages: [
+          { id: userMessageId, role: "user", content, task_id: taskId },
+          { id: assistantMessageId, role: "assistant", content: "Запрос принят. Задача помещена в очередь Paperclip. Выполнение и итоговый отчёт можно получить по ID задачи.", task_id: taskId }
+        ]
+      }, 201);
+    }
+
+    const assistantTaskMatch = url.pathname.match(/^\/api\/assistant\/tasks\/([0-9a-f-]{36})$/i);
+    if (assistantTaskMatch && request.method === "GET") {
+      const task = await env.DB.prepare(
+        "SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.task_depth, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?"
+      ).bind(assistantTaskMatch[1]).first();
+      if (!task) return json({ error: "task_not_found" }, 404);
+      const [events, runs] = await Promise.all([
+        env.DB.prepare("SELECT id, event_type, message, created_at FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT 100")
+          .bind(assistantTaskMatch[1]).all(),
+        env.DB.prepare("SELECT id, phase, status, output_text, result_json, last_error, created_at, updated_at FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC LIMIT 20")
+          .bind(assistantTaskMatch[1]).all()
+      ]);
+      return json({ task, events: events.results ?? [], coordinator_runs: runs.results ?? [] });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/assistant/tasks") {
+      const organizationId = url.searchParams.get("organization_id");
+      const result = organizationId
+        ? await env.DB.prepare("SELECT id, title, status, priority, created_at, updated_at FROM tasks WHERE organization_id = ? ORDER BY created_at DESC LIMIT 50").bind(organizationId).all()
+        : await env.DB.prepare("SELECT id, title, status, priority, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 50").all();
+      return json({ tasks: result.results ?? [] });
+    }
   }
 
   return json({ error: "not_found" }, 404);
