@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "Paperclip Mobile Control Center",
+  "short_name": "Paperclip",
+  "description": "Мобильный центр управления Paperclip, Hermes и агентами",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090e1b",
+  "theme_color": "#0b1020",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
