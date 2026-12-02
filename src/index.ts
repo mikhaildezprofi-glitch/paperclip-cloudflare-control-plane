@@ -410,6 +410,93 @@ async function checkHermesSafety(env: Env): Promise<Response> {
 }
 
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+  if (url.pathname === "/mcp") {
+    if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+    const supplied = request.headers.get("authorization") ?? "";
+    if (!env.PAPERCLIP_ASSISTANT_TOKEN || supplied !== `Bearer ${env.PAPERCLIP_ASSISTANT_TOKEN}`) {
+      return json({ error: "mcp_unauthorized" }, env.PAPERCLIP_ASSISTANT_TOKEN ? 401 : 503);
+    }
+    const rpc = await readJson(request);
+    if (!rpc || typeof rpc.method !== "string") return json({ jsonrpc: "2.0", id: rpc?.id ?? null, error: { code: -32600, message: "Invalid Request" } }, 400);
+    const id = rpc.id ?? null;
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "initialize") return json({
+      jsonrpc: "2.0", id,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "paperclip-control-plane", version: "1.0.0" }
+      }
+    });
+    if (rpc.method === "ping") return json({ jsonrpc: "2.0", id, result: {} });
+    if (rpc.method === "tools/list") return json({
+      jsonrpc: "2.0", id,
+      result: { tools: [
+        { name: "paperclip_list_organizations", description: "List organizations available in Paperclip.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+        { name: "paperclip_list_tasks", description: "List recent Paperclip tasks and their current statuses.", inputSchema: { type: "object", properties: { organization_id: { type: "string" } }, additionalProperties: false } },
+        { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 } }, required: ["organization_id"], additionalProperties: false } },
+        { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 } }, required: ["thread_id", "content"], additionalProperties: false } },
+        { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } }
+      ]}
+    });
+    if (rpc.method === "tools/call") {
+      const params = rpc.params && typeof rpc.params === "object" ? rpc.params as JsonRecord : {};
+      const name = typeof params.name === "string" ? params.name : "";
+      const args = params.arguments && typeof params.arguments === "object" ? params.arguments as JsonRecord : {};
+      let data: unknown;
+      if (name === "paperclip_list_organizations") {
+        const result = await env.DB.prepare("SELECT id, name, created_at FROM organizations ORDER BY created_at DESC LIMIT 100").all();
+        data = { organizations: result.results ?? [] };
+      } else if (name === "paperclip_list_tasks") {
+        const org = typeof args.organization_id === "string" ? args.organization_id : "";
+        const result = org
+          ? await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100").bind(org).all()
+          : await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100").all();
+        data = { tasks: result.results ?? [] };
+      } else if (name === "paperclip_create_chat_thread") {
+        const org = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
+        const title = typeof args.title === "string" ? args.title.trim().slice(0, 200) : "ChatGPT";
+        if (!org) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "organization_id_required" } }, 400);
+        const threadId = makeId();
+        const created = await env.DB.prepare("INSERT INTO assistant_threads (id, organization_id, title) SELECT ?, id, ? FROM organizations WHERE id = ?").bind(threadId, title || "ChatGPT", org).run();
+        if ((created.meta?.changes ?? 0) !== 1) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
+        data = { thread: { id: threadId, organization_id: org, title: title || "ChatGPT" } };
+      } else if (name === "paperclip_send_chat_message") {
+        const threadId = typeof args.thread_id === "string" ? args.thread_id : "";
+        const content = typeof args.content === "string" ? args.content.trim() : "";
+        const priority = Number.isInteger(args.priority) ? Number(args.priority) : 3;
+        if (!/^[0-9a-f-]{36}$/i.test(threadId) || !content || content.length > 10000 || priority < 1 || priority > 5) {
+          return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_thread_content_or_priority" } }, 400);
+        }
+        const thread = await env.DB.prepare("SELECT id, organization_id FROM assistant_threads WHERE id = ?").bind(threadId).first<{ id: string; organization_id: string }>();
+        if (!thread) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "thread_not_found" } }, 404);
+        const taskId = makeId();
+        const title = (content.split(/\\r?\\n/).map(line => line.trim()).find(Boolean) || "Задача из чата").slice(0, 200);
+        const userId = makeId(), assistantId = makeId();
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) VALUES (?, ?, ?, ?, ?)").bind(taskId, thread.organization_id, title, content, priority),
+          env.DB.prepare("INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'created', 'Задача создана из MCP-чата')").bind(makeId(), taskId),
+          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'user', ?, ?)").bind(userId, thread.id, content, taskId),
+          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'assistant', ?, ?)").bind(assistantId, thread.id, "Запрос принят и поставлен в очередь Paperclip.", taskId),
+          env.DB.prepare("UPDATE assistant_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").bind(thread.id)
+        ]);
+        data = { thread_id: thread.id, task: { id: taskId, title, status: "queued" } };
+      } else if (name === "paperclip_get_task_result") {
+        const taskId = typeof args.task_id === "string" ? args.task_id : "";
+        const task = await env.DB.prepare("SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?").bind(taskId).first();
+        if (!task) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "task_not_found" } }, 404);
+        const [events, runs] = await Promise.all([
+          env.DB.prepare("SELECT event_type, message, created_at FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT 100").bind(taskId).all(),
+          env.DB.prepare("SELECT phase, status, output_text, result_json, last_error, created_at, updated_at FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC LIMIT 20").bind(taskId).all()
+        ]);
+        data = { task, events: events.results ?? [], coordinator_runs: runs.results ?? [] };
+      } else {
+        return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown tool" } }, 404);
+      }
+      return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false } });
+    }
+    return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }, 404);
+  }
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
