@@ -32,6 +32,20 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
 .nav-btn{border:0;background:transparent;color:#8292ad;border-radius:12px;padding:7px 2px 5px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;font-weight:650}.nav-btn .nav-icon{font-size:17px;line-height:1.2}.nav-btn.active{color:#b8c0ff;background:#263253}
 .auth-wrap{max-width:470px;margin:8vh auto}.auth-logo{text-align:center;margin-bottom:18px}.auth-logo .brand-mark{margin:0 auto 12px;width:52px;height:52px;font-size:25px}.auth-logo h2{margin:0;font-size:22px}.auth-logo p{color:var(--muted);font-size:12px}
 .empty{padding:16px;text-align:center;color:var(--muted);font-size:12px;border:1px dashed #34445f;border-radius:12px}
+.chat-layout{display:grid;grid-template-rows:minmax(260px,1fr) auto;gap:12px;min-height:calc(100dvh - 230px)}
+.chat-log{display:flex;flex-direction:column;gap:10px;overflow:auto;padding:4px 2px;min-height:260px}
+.chat-message{max-width:88%;padding:11px 13px;border:1px solid var(--line);border-radius:15px;background:#152238;align-self:flex-start;overflow-wrap:anywhere}
+.chat-message.user{align-self:flex-end;background:#29365f;border-color:#5364b5}
+.chat-message.system{max-width:100%;background:#111b2c;border-style:dashed;color:var(--muted)}
+.chat-message strong{display:block;font-size:11px;margin-bottom:4px}
+.chat-message p{font-size:13px;white-space:pre-wrap;margin:0}
+.chat-compose{background:#111a2b;border:1px solid var(--line);border-radius:17px;padding:11px}
+.chat-compose textarea{min-height:78px;border:0;background:transparent;padding:6px;resize:vertical}
+.chat-compose textarea:focus{outline:none}
+.chat-compose-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.chat-compose-foot select{max-width:190px;padding:8px;font-size:11px}
+.chat-hint{font-size:10px;color:var(--muted);margin:8px 2px 0}
+@media(max-width:420px){.chat-layout{min-height:calc(100dvh - 210px)}.chat-message{max-width:94%}}
 @media(min-width:760px){body{padding-bottom:24px}.bottom-nav{position:static;max-width:1120px;margin:22px auto 0;border:1px solid var(--line);border-radius:16px;padding:7px;grid-template-columns:repeat(5,1fr)}.nav-btn{flex-direction:row;justify-content:center;gap:8px;font-size:12px;padding:10px}.nav-btn .nav-icon{font-size:15px}.topbar{padding-top:14px}.span-3{grid-column:span 3}}
 @media(max-width:700px){.span-3,.span-4,.span-5,.span-6,.span-7,.span-8{grid-column:span 6}.span-12{grid-column:span 12}.page-head h2{font-size:22px}.date-label{display:none}}
 @media(max-width:420px){.shell{padding:0 12px}.grid{gap:9px}.card{padding:13px;border-radius:15px}.span-3,.span-4,.span-5,.span-6,.span-7,.span-8{grid-column:span 6}.metric strong{font-size:26px}.connection{padding:6px 8px}.brand h1{font-size:14px}}
@@ -55,7 +69,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  </div>
 </section>
 <div id="app" hidden>
- <section id="view-overview" class="view">
+ <section id="view-overview" class="view" hidden>
   <div class="page-head"><div><div class="eyebrow">Обзор системы</div><h2>Рабочая панель</h2><p>Состояние вашей агентной инфраструктуры</p></div><div class="date-label">PAPERCLIP · CONTROL PLANE</div></div>
   <div class="grid">
    <article class="card span-3"><div class="card-head"><h3>Организации</h3><span class="metric-icon">⌂</span></div><div class="metric"><strong id="orgCount">0</strong><span class="pill">D1</span></div><div class="metric-label">Зарегистрировано</div></article>
@@ -73,6 +87,17 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
     <button class="btn secondary" data-goto="tasks">＋ Создать задачу</button><button class="btn secondary" data-goto="agents">◈ Управление агентами</button><button class="btn secondary" data-goto="connections">⌁ Подключения и настройки</button>
    </div></article>
    <article class="card span-12"><div class="card-head"><h3>Последние события</h3><button class="btn secondary" data-goto="events">Весь журнал</button></div><div id="overviewEvents" class="feed"><div class="empty">События появятся после подключения</div></div></article>
+  </div>
+ </section>
+ <section id="view-chat" class="view">
+  <div class="page-head"><div><div class="eyebrow">Paperclip Assistant</div><h2>Чат и задачи</h2><p>Опиши цель обычным языком</p></div><button class="btn secondary" id="openOverview" type="button">Обзор</button></div>
+  <div class="chat-layout">
+   <div id="chatLog" class="chat-log" aria-live="polite"><div class="chat-message system"><strong>Координатор Paperclip</strong><p>Напиши, что нужно сделать. Я передам запрос в очередь как задачу для координатора Hermes. Статус и результат появятся в разделе «Задачи».</p></div></div>
+   <form id="chatForm" class="chat-compose">
+    <textarea id="chatInput" maxlength="10000" required placeholder="Например: Проверь текущую сборку, найди ошибки и подготовь безопасное исправление..."></textarea>
+    <div class="chat-compose-foot"><select id="chatOrg" aria-label="Рабочая организация" required></select><button id="chatSend" class="btn" type="submit">Отправить задачу ↑</button></div>
+    <p class="chat-hint">Отправка создаёт задачу в Paperclip. Выполнение зависит от доступности Hermes и свободного агента-координатора. История чата пока хранится только в открытой вкладке.</p>
+   </form>
   </div>
  </section>
  <section id="view-tasks" class="view" hidden>
@@ -115,7 +140,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
 </div>
 </main>
 <nav class="bottom-nav" id="bottomNav" hidden aria-label="Основная навигация">
- <button class="nav-btn active" data-view="overview"><span class="nav-icon">⌂</span>Главная</button>
+ <button class="nav-btn active" data-view="chat"><span class="nav-icon">✉</span>Чат</button>
  <button class="nav-btn" data-view="tasks"><span class="nav-icon">▤</span>Задачи</button>
  <button class="nav-btn" data-view="agents"><span class="nav-icon">◈</span>Агенты</button>
  <button class="nav-btn" data-view="events"><span class="nav-icon">≋</span>Журнал</button>
@@ -145,7 +170,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
   for(const id of ["hermesStatus","hermesConnectionStatus"]){const el=$(id);if(el){el.textContent=hermesLabel;el.className="pill "+(hermes.ready?"ok":(!hermes.configured?"warn":"bad"));el.title=hermes.reason||"Hermes preflight";}}
   if($("hermesDetail"))$("hermesDetail").textContent=hermes.ready?"HTTPS API доступен; набор инструментов прошёл проверку безопасности.":(!hermes.configured?"Секреты Hermes не настроены в Worker.":"Preflight не пройден: "+(hermes.reason||"неизвестная причина"));
   $("orgCount").textContent=orgs.length;$("agentCount").textContent=agents.length;$("taskCount").textContent=tasks.length;
-  for(const id of ["taskOrg","agentOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
+  for(const id of ["taskOrg","agentOrg","chatOrg"]){const select=$(id),current=select.value;select.innerHTML=orgs.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join("");if(orgs.some(x=>x.id===current))select.value=current;}
   renderList("orgs",orgs,x=>'<div class="item"><strong>'+esc(x.name)+'</strong><small>'+esc(x.id)+'</small></div>',"Организаций пока нет");
   renderList("agents",agents,x=>'<div class="item"><strong>'+esc(x.name)+' <span class="pill">'+esc(x.status)+'</span></strong><small>'+esc(x.role)+' · '+esc(x.provider)+'</small></div>',"Агенты ещё не зарегистрированы");
   renderList("tasks",tasks,x=>{
@@ -167,6 +192,7 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
   finally{$("connect").disabled=false;}
  }
  $("connect").addEventListener("click",connect);
+ $("openOverview").addEventListener("click",()=>showView("overview"));
  $("token").addEventListener("keydown",e=>{if(e.key==="Enter")connect();});
  document.querySelectorAll("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
  document.querySelectorAll("[data-goto]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.goto)));
@@ -174,6 +200,9 @@ main{padding-top:20px}.page-head{display:flex;justify-content:space-between;alig
  $("logout").addEventListener("click",()=>{token="";if(refreshTimer)clearInterval(refreshTimer);$("app").hidden=true;$("bottomNav").hidden=true;$("auth").hidden=false;setConnected(false);});
  $("agentTokenOutput").addEventListener("click",e=>e.target.select());
  $("revealAgentToken").addEventListener("click",()=>{const el=$("agentTokenOutput");el.type=el.type==="password"?"text":"password";$("revealAgentToken").textContent=el.type==="password"?"Показать ключ":"Скрыть ключ";});
+ function addChatMessage(text,kind="system",title="Paperclip"){const node=document.createElement("div");node.className="chat-message "+kind;const head=document.createElement("strong");head.textContent=title;const body=document.createElement("p");body.textContent=text;node.append(head,body);$("chatLog").append(node);$("chatLog").scrollTop=$("chatLog").scrollHeight;}
+ $("chatForm").addEventListener("submit",async event=>{event.preventDefault();const text=$("chatInput").value.trim(),org=$("chatOrg").value;if(!text||!org)return;const send=$("chatSend");send.disabled=true;addChatMessage(text,"user","Вы");try{const title=(text.split(/\r?\n/).map(x=>x.trim()).find(Boolean)||"Задача из чата").slice(0,200);const created=await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:org,title,description:text,priority:3})});$("chatInput").value="";addChatMessage("Задача создана и помещена в очередь. ID: "+created.task.id+"\nКоординатор Hermes сможет забрать её при успешном preflight и следующем цикле диспетчера. Следи за статусом в разделе «Задачи».","system","Задача принята");await refresh();}catch(e){addChatMessage("Не удалось создать задачу: "+e.message,"system","Ошибка");}finally{send.disabled=false;$("chatInput").focus();}});
+ $("chatInput").addEventListener("keydown",event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("chatForm").requestSubmit();}});
  $("taskForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/tasks",{method:"POST",body:JSON.stringify({organization_id:$("taskOrg").value,title:$("taskTitle").value,description:$("taskDescription").value,priority:Number($("priority").value)})});$("taskTitle").value="";$("taskDescription").value="";await refresh();msg("taskMsg","Задача создана","success");}catch(e){msg("taskMsg",e.message,"error");}});
  $("orgForm").addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/organizations",{method:"POST",body:JSON.stringify({name:$("orgName").value})});$("orgName").value="";await refresh();msg("orgMsg","Организация создана","success");}catch(e){msg("orgMsg",e.message,"error");}});
  $("agentForm").addEventListener("submit",async event=>{event.preventDefault();try{const created=await api("/api/agents",{method:"POST",body:JSON.stringify({organization_id:$("agentOrg").value,name:$("agentName").value,role:$("agentRole").value,provider:$("agentProvider").value})});$("agentName").value="";$("agentTokenOutput").value=created.agent_token;$("agentTokenOutput").type="password";$("agentTokenPanel").hidden=false;$("revealAgentToken").textContent="Показать ключ";await refresh();msg("agentMsg","Агент зарегистрирован. Сохраните его ключ сейчас.","success");}catch(e){msg("agentMsg",e.message,"error");}});
