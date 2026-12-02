@@ -493,7 +493,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       } else {
         return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown tool" } }, 404);
       }
-      return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false } });
+      return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(data) }], isError: false } });
     }
     return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }, 404);
   }
