@@ -1,0 +1,21 @@
+{
+  "name": "paperclip-cloudflare-control-plane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "node --check scripts/predeploy-check.mjs && tsc --noEmit && vitest run",
+    "dev": "wrangler dev",
+    "deploy": "node scripts/predeploy-check.mjs wrangler.test.jsonc && wrangler d1 migrations apply DB --remote --config wrangler.test.jsonc && wrangler deploy --config wrangler.test.jsonc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.15",
+    "wrangler": "^4.50.0",
+    "@cloudflare/vitest-plugin": "^1.3.0"
+  },
+  "packageManager": "pnpm@10.24.0"
+}
