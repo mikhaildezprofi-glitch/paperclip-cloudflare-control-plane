@@ -1,6 +1,8 @@
 name: Deploy test Worker
 
 on:
+  push:
+    branches: [feature/mobile-control-center]
   workflow_dispatch:
 
 permissions:
