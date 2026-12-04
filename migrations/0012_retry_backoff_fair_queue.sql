@@ -6,3 +6,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_queue_ready
 
 CREATE INDEX IF NOT EXISTS idx_organizations_dispatch_fairness
   ON organizations(last_dispatched_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_events_requeued_attempt
+  ON task_events(task_id, event_type, message)
+  WHERE event_type = 'requeued';
