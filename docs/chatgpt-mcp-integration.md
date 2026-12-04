@@ -8,6 +8,7 @@ Available MCP tools:
 
 - `paperclip_list_organizations` — list organizations.
 - `paperclip_list_tasks` — list recent tasks and statuses.
+- `paperclip_create_task` — create a queued task in an existing organization.
 - `paperclip_create_chat_thread` — create a persistent conversation.
 - `paperclip_send_chat_message` — write a prompt into the conversation and create a queued Paperclip task.
 - `paperclip_get_task_result` — read task status, event history, Hermes coordinator output and errors.
@@ -44,7 +45,7 @@ If the ChatGPT account/workspace exposes custom MCP connectors:
 1. Open ChatGPT Settings → Apps/Connectors and the developer/custom connector setup.
 2. Add a remote MCP server using the test Worker URL with path `/mcp`.
 3. Choose bearer-token authentication and enter the `PAPERCLIP_ASSISTANT_TOKEN` secret.
-4. Confirm that the connector discovers the five tools listed above.
+4. Confirm that the connector discovers all six tools listed above.
 5. Test read-only tools first (`paperclip_list_organizations`, `paperclip_list_tasks`), then send a harmless test prompt to a dedicated test organization.
 
 Exact menu names and custom connector availability depend on the ChatGPT client and plan. The connector must be explicitly added by the user; a Worker endpoint alone does not automatically grant this chat a new tool.
@@ -58,7 +59,7 @@ Exact menu names and custom connector availability depend on the ChatGPT client 
 
 ## Current limitations
 
-- MCP integration is implemented in the branch but not deployed or connected to ChatGPT yet.
+- The test Worker deployment is confirmed successful (GitHub Actions deploy-test run #3); `/health` reports `environment=test`. The MCP credentialed handshake and ChatGPT connector connection are not yet verified. Runtime secret presence is unknown; do not infer it from the successful deployment.
 - The chat assistant acknowledgement is a receipt, not an AI-generated conversational answer. Hermes execution output is shown separately as task result data.
 - Hermes can only complete tasks it can execute with its currently configured model and toolsets. The MCP connector does not grant Hermes extra tools or bypass its safety policy.
 - No public terminal or arbitrary shell tool is exposed.
