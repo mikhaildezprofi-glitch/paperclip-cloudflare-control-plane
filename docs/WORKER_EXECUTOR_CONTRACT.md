@@ -81,3 +81,28 @@ Lease сейчас составляет пять минут. Длительна�
 - Реальный E2E claim → execute → complete остаётся открытым.
 
 Пока эти пункты не закрыты, Stage 2/Executor acceptance не пройдена и нельзя заявлять о полностью автономном выполнении проектов.
+
+
+## 8. Реализация первого executor (2026-12-05)
+
+Добавлены:
+- `scripts/worker-executor.mjs` — одноразовый Node.js executor для одного уже назначенного задания;
+- `.github/workflows/paperclip-worker.yml` — только `workflow_dispatch`, concurrency=1, job допускается только на `feature/autonomous-project-hub`;
+- фиксированный профиль определяется только префиксом заголовка `[repo-check]`. Task description игнорируется;
+- repository и ref проверяются по жёсткому allowlist из workflow;
+- запускаются только `git rev-parse HEAD`, `pnpm install --frozen-lockfile`, `pnpm run check`;
+- нет push, merge, deploy, миграций, записи в репозиторий или доступа к secrets;
+- worker token исключён из environment дочерних процессов;
+- heartbeat проверяет `task_active`, а не только доступность API;
+- таймауты команд и ограничение размера логов включены.
+
+CI после добавления runtime и heartbeat fix: run `47445142053`, conclusion `success`.
+
+## 9. Оставшиеся условия реального E2E
+
+Workflow намеренно не запускается автоматически и не сможет пройти авторизацию, пока не будут provisioned:
+1. отдельный worker-agent в test organization (роль `worker`);
+2. его одноразово возвращаемый API token, сохранённый напрямую в GitHub Actions secret `PAPERCLIP_AGENT_TOKEN`;
+3. ручная задача с заголовком `[repo-check] ...`, назначенная этому агенту scheduler-ом.
+
+Ни один существующий Hermes, admin или MCP token не подменяет worker token. Секрет нельзя передавать в чат, commit, workflow input или лог. После provisioning запускается workflow вручную на ветке `feature/autonomous-project-hub`. До подтверждения claim → команды → completion → D1 terminal event Stage 2 остаётся незакрытым.
