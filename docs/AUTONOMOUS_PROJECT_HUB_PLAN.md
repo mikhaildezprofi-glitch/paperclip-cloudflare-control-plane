@@ -61,6 +61,7 @@
 - Разделить coordinator tools и worker tools; минимальные scopes; idempotency; лимиты выполнения и артефактов; секреты не передаются недоверенным исполнителям.
 - Реализованы durable MCP idempotency для трёх write tools и read-only MCP-инструмент `paperclip_check_hermes_preflight`, который использует Worker secrets и возвращает только sanitized readiness details.
 - Осталось: выполнить credentialed MCP initialize/notifications/tools-list через реальный внешний клиент, реальный Hermes preflight на test Worker и безопасный end-to-end create/claim/complete цикл.
+- Test Worker обновлён новым MCP-инструментом через успешный deploy run `47434458203`; CI run `47434458150` и последующий CI после восстановления deploy guard `47434559048` завершились успешно. Smoke check: `/health` → HTTP 200 (`environment=test`), unauthenticated `/mcp` → HTTP 401 (`mcp_unauthorized`). Временное разрешение deploy из рабочей ветки удалено; `.github/workflows/deploy-test.yml` снова разрешает push deploy только из `feature/mobile-control-center`.
 - Приёмка: реальный вызов проходит от задачи до результата; повтор не создаёт дубликат; недоверенный prompt не может расширить tool permissions; Hermes credentials не раскрываются.
 
 ### Этап 3 — Durable workflow engine
