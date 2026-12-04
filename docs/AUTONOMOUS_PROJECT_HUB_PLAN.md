@@ -257,3 +257,20 @@ Cloudflare API подтвердил наличие четырёх secret binding
 
 
 - **CI после обновления статуса и документации:** run #403 (`47429711095`) на commit `75a21641ef28eb57500664a1f06da9a160bcdaaa` — success; frozen install, deploy guard, TypeScript и Vitest прошли; 39/39 тестов.
+
+
+## Этап 2 — повторный аудит контрактов (2026-12-05)
+
+**Проверено на HEAD `76bb997b2fc4f488380708672409ed1c91d25aea`:**
+- GitHub Actions CI run #404 (`47429796327`) завершился success: frozen dependency install, deploy guard, TypeScript и Vitest; 3 test files, 39/39 tests passed.
+- Повторно прочитан фактический MCP route `POST /mcp`: Bearer auth выполняется до разбора JSON-RPC; без настроенного assistant token возвращается 503, при настроенном token и неверном/отсутствующем Bearer — 401.
+- Подтверждены JSON-RPC методы `initialize`, `ping`, `notifications/initialized`, `tools/list`, `tools/call` и шесть опубликованных tools.
+- Contract tests для MCP task creation проверяют happy path, некорректный ввод и отсутствие организации; эти тесты используют D1 mocks и не создают задачу в удалённой тестовой БД.
+- Hermes bridge использует HTTPS-only URL validation, Bearer auth, timeout 8 секунд и idempotency key для Hermes run admission; парсеры ограничивают размер и схему coordinator output.
+
+**Новые незакрытые пункты аудита:**
+- MCP mutating tools (`paperclip_create_task`, `paperclip_create_chat_thread`, `paperclip_send_chat_message`) пока не принимают/не сохраняют idempotency key. Повторный вызов после сетевого timeout потенциально создаст дубликат. До включения unattended retries требуется durable idempotency contract с тестами повторного запроса и конфликтующего payload.
+- MCP contract tests пока не являются реальным удалённым MCP client handshake; runtime secret values не читаются, credentialed endpoint не проверен.
+- Реальный Hermes preflight и run admission не подтверждены. Наличие secret bindings не равно корректности endpoint/key.
+
+**Решение:** Этап 2 остаётся В РАБОТЕ. Следующая инженерная задача — спроектировать и реализовать durable idempotency для всех MCP write tools на изолированной feature-ветке, затем добавить duplicate/replay/conflicting-payload tests и получить зелёный CI. Параллельно внешний credentialed handshake остаётся отдельным provisioning/runtime gate. Не менять secrets и не выполнять production действия.
