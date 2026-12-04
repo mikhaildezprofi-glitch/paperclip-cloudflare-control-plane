@@ -216,3 +216,28 @@
 5. Добавить contract tests и безопасный end-to-end тест через test Worker, не создавая реальных пользовательских задач до подтверждения auth и scopes.
 
 Этап 2 не должен менять Cloudflare runtime secrets, production resources или подключать платный model provider.
+
+
+## Этап 2 — промежуточный прогресс (2026-12-05)
+
+**Выполнено:**
+- Повторно проверен Worker MCP handler: POST-only `/mcp`, отдельный Bearer secret `PAPERCLIP_ASSISTANT_TOKEN`, JSON-RPC initialize/ping/notifications, tools/list и tools/call.
+- Подтверждён текущий каталог из шести инструментов: list organizations, list tasks, create task, create chat thread, send chat message, get task result.
+- Проверена защита MCP: если token не настроен, Worker возвращает 503; если настроен, но не передан/неверен — 401. Значение секрета не читается и не раскрывается.
+- Проверен Hermes preflight implementation: HTTPS-only URL; bearer-authenticated read-only GET к `/v1/capabilities` и `/v1/toolsets`; допускается только toolset `memory`; неизвестные и любые дополнительные enabled toolsets блокируют готовность.
+- Добавлены contract tests для MCP initialize (protocol 2025-03-26), ping, notifications/initialized, отсутствующего runtime token и полного списка шести tools.
+- Обновлены документы: актуальная схема test deployment, фактический deploy run #4 и полный диапазон миграций `0001`–`0010`.
+
+**Проверка:**
+- CI run #400 (`47429324003`) завершился success на commit `6002d2529efc40bc1e0c0c6b67dba44ed8ae7ab3`.
+- Vitest: 39/39 тестов, 3/3 test files passed.
+- Последний test deployment run #4 (`47428892459`) завершился success, включая frozen lockfile install, все 10 D1 migrations и deploy test Worker.
+- Живой `/health` после deploy вернул `status=ok`, `environment=test`.
+
+**Ограничения / открытые проверки:**
+- Runtime secrets `PAPERCLIP_ASSISTANT_TOKEN`, `HUB_ADMIN_TOKEN`, `HERMES_API_URL`, `HERMES_API_KEY` не читаются через GitHub API; их наличие/значения пока не подтверждены.
+- Реальный credentialed MCP handshake с подключённым клиентом и реальный Hermes API preflight ещё не выполнены.
+- Hermes — отдельный сервис; репозиторий содержит Worker bridge, но не устанавливает и не запускает Hermes.
+- Worker agents пока должны запускаться отдельно и опрашивать `/agent/task`; автономный executor/runtime ещё не создан.
+
+**Статус Этапа 2:** В РАБОТЕ. Следующий шаг — безопасная проверка текущего test Worker MCP endpoint и доступного Hermes endpoint без чтения/изменения secrets. Если runtime credentials отсутствуют, зафиксировать это как provisioning blocker и продолжить реализацию контрактов/изоляции на тестах; не создавать секреты и не подставлять фиктивные значения.
