@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+
+const API_BASE = (process.env.PAPERCLIP_API_BASE_URL || "").replace(/\/$/, "");
+const TOKEN = process.env.PAPERCLIP_AGENT_TOKEN || "";
+const EXPECTED_REPOSITORY = process.env.PAPERCLIP_EXECUTOR_REPOSITORY || "";
+const EXPECTED_REF = process.env.PAPERCLIP_EXECUTOR_REF || "feature/autonomous-project-hub";
+const POLL_ONLY = process.env.PAPERCLIP_EXECUTOR_POLL_ONLY === "true";
+
+function fail(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
+
+if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
+  fail("Executor configuration is incomplete; require HTTPS API URL and a 64-character agent token.");
+} else if (!EXPECTED_REPOSITORY || process.env.GITHUB_REPOSITORY !== EXPECTED_REPOSITORY) {
+  fail("Executor repository allowlist mismatch.");
+} else if (process.env.GITHUB_REF_NAME !== EXPECTED_REF) {
+  fail("Executor ref allowlist mismatch.");
+} else {
+  const headers = { authorization: `Bearer ${TOKEN}`, accept: "application/json" };
+  async function api(path, options = {}) {
+    const response = await fetch(API_BASE + path, {
+      ...options,
+      headers: { ...headers, ...(options.headers || {}) },
+      signal: AbortSignal.timeout(15000)
+    });
+    const text = await response.text();
+    let body = {};
+    try { body = text ? JSON.parse(text) : {}; } catch { throw new Error("Paperclip API returned invalid JSON."); }
+    if (!response.ok) throw new Error(`Paperclip API ${response.status}: ${String(body.error || "request_failed")}`);
+    return body;
+  }
+
+  const { task } = await api("/agent/task");
+  if (!task) {
+    console.log("No task is currently assigned to this executor.");
+  } else {
+    console.log(`Claimed assigned task ${task.id}; task content is treated as untrusted data.`);
+    let heartbeatBusy = false;
+    let leaseLost = false;
+    const heartbeat = setInterval(async () => {
+      if (heartbeatBusy || leaseLost) return;
+      heartbeatBusy = true;
+      try {
+        const result = await api("/agent/heartbeat", { method: "POST" });
+        if (result.alive !== true) leaseLost = true;
+      } catch {
+        leaseLost = true;
+        console.error("Heartbeat failed; stopping execution to avoid reporting after lease loss.");
+      } finally {
+        heartbeatBusy = false;
+      }
+    }, 60000);
+
+    const runFixed = (command, args, timeoutMs = 8 * 60 * 1000) => new Promise((resolve, reject) => {
+      if (leaseLost) return reject(new Error("lease_lost"));
+      console.log(`RUN ${command} ${args.join(" ")}`);
+      const child = spawn(command, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: process.env });
+      let output = "";
+      let timedOut = false;
+      const append = chunk => { output = (output + chunk.toString()).slice(-12000); };
+      child.stdout.on("data", append);
+      child.stderr.on("data", append);
+      const timeout = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, timeoutMs);
+      const leaseWatch = setInterval(() => { if (leaseLost) child.kill("SIGTERM"); }, 1000);
+      child.on("error", error => { clearTimeout(timeout); clearInterval(leaseWatch); reject(error); });
+      child.on("close", code => {
+        clearTimeout(timeout);
+        clearInterval(leaseWatch);
+        resolve({ command: [command, ...args], exit_code: timedOut ? 124 : (code ?? 1), output });
+      });
+    });
+
+    let result;
+    try {
+      const profileAllowed = /^\[repo-check\]/i.test(String(task.title || ""));
+      if (!profileAllowed) throw new Error("unsupported_profile: task title must start with [repo-check].");
+      const commit = await runFixed("git", ["rev-parse", "HEAD"], 15000);
+      if (commit.exit_code !== 0) throw new Error("commit_sha_unavailable");
+      const commitSha = commit.output.trim().split(/\s+/).at(-1);
+      if (!/^[a-f0-9]{40}$/i.test(commitSha)) throw new Error("commit_sha_invalid");
+      const install = await runFixed("pnpm", ["install", "--frozen-lockfile"]);
+      if (install.exit_code !== 0) throw new Error("dependency_install_failed");
+      const checks = await runFixed("pnpm", ["run", "check"]);
+      if (checks.exit_code !== 0) throw new Error("repository_checks_failed");
+      if (leaseLost) throw new Error("lease_lost");
+      result = { status: "succeeded", summary: JSON.stringify({
+        profile: "repo-check",
+        repository: EXPECTED_REPOSITORY,
+        ref: EXPECTED_REF,
+        commit_sha: commitSha,
+        commands: [commit, install, checks].map(({ command, exit_code }) => ({ command, exit_code })),
+        output_tail: [install.output, checks.output].join("\n").slice(-3000)
+      }) };
+    } catch (error) {
+      result = { status: "failed", summary: JSON.stringify({
+        profile: "repo-check",
+        repository: EXPECTED_REPOSITORY,
+        ref: EXPECTED_REF,
+        error: String(error?.message || error).slice(0, 500),
+        evidence: "No success is reported unless the fixed checks actually ran and passed."
+      }) };
+    } finally {
+      clearInterval(heartbeat);
+    }
+
+    if (leaseLost) {
+      fail("Lease lost; completion was not submitted.");
+    } else {
+      await api(`/agent/tasks/${encodeURIComponent(task.id)}/complete`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(result)
+      });
+      console.log(`Task ${task.id} completed with status ${result.status}.`);
+      if (result.status !== "succeeded") process.exitCode = 1;
+    }
+  }
+}
