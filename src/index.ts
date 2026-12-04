@@ -434,6 +434,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       result: { tools: [
         { name: "paperclip_list_organizations", description: "List organizations available in Paperclip.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
         { name: "paperclip_list_tasks", description: "List recent Paperclip tasks and their current statuses.", inputSchema: { type: "object", properties: { organization_id: { type: "string" } }, additionalProperties: false } },
+        { name: "paperclip_create_task", description: "Create one queued task in an existing Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1, maxLength: 200 }, description: { type: "string", maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 } }, required: ["organization_id", "title"], additionalProperties: false } },
         { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 } }, required: ["organization_id"], additionalProperties: false } },
         { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 } }, required: ["thread_id", "content"], additionalProperties: false } },
         { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } }
@@ -453,6 +454,24 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           ? await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100").bind(org).all()
           : await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100").all();
         data = { tasks: result.results ?? [] };
+      } else if (name === "paperclip_create_task") {
+        const organizationId = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const description = typeof args.description === "string" ? args.description : "";
+        const priorityValue = args.priority;
+        const priority = priorityValue === undefined ? 3 : typeof priorityValue === "number" ? priorityValue : Number.NaN;
+        if (!organizationId || !title || title.length > 200 || description.length > 10000 || !Number.isInteger(priority) || priority < 1 || priority > 5) {
+          return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_task_input" } }, 400);
+        }
+        const taskId = makeId();
+        const created = await env.DB.batch([
+          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, id, ?, ?, ? FROM organizations WHERE id = ?").bind(taskId, title, description, priority, organizationId),
+          env.DB.prepare("INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Задача создана через MCP' FROM tasks WHERE id = ?").bind(makeId(), taskId)
+        ]);
+        if ((created[0]?.meta?.changes ?? 0) !== 1) {
+          return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
+        }
+        data = { task: { id: taskId, organization_id: organizationId, title, description, priority, status: "queued" } };
       } else if (name === "paperclip_create_chat_thread") {
         const org = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         const title = typeof args.title === "string" ? args.title.trim().slice(0, 200) : "ChatGPT";

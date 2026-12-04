@@ -210,6 +210,88 @@ describe("Worker routes", () => {
     }
   });
 
+  it("requires the dedicated assistant token for MCP requests", async () => {
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+    }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: "mcp_unauthorized" });
+  });
+
+  it("advertises the task creation tool through MCP discovery", async () => {
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })
+    }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    const payload = await response.json() as { result: { tools: Array<{ name: string; inputSchema: { required?: string[] } }> } };
+    expect(response.status).toBe(200);
+    expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title"]);
+  });
+
+  it("creates a queued task through the MCP task tool", async () => {
+    let batchCalls = 0;
+    const boundStatements: Array<{ sql: string; values: unknown[] }> = [];
+    const db = {
+      prepare: (sql: string) => ({ bind: (...values: unknown[]) => { boundStatements.push({ sql, values }); return { sql, values }; } }),
+      batch: async (_statements: unknown[]) => {
+        batchCalls += 1;
+        return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
+      }
+    } as unknown as D1Database;
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title: "MCP E2E smoke test", description: "One controlled test task", priority: 2 } }
+      })
+    }), { ...env, DB: db, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    const payload = await response.json() as { result: { content: Array<{ text: string }> } };
+    const result = JSON.parse(payload.result.content[0].text) as { task: { organization_id: string; title: string; description: string; priority: number; status: string } };
+    expect(response.status).toBe(200);
+    expect(batchCalls).toBe(1);
+    expect(boundStatements[0].values).toEqual([result.task && expect.any(String), "MCP E2E smoke test", "One controlled test task", 2, "org-test"]);
+    expect(result.task).toMatchObject({ organization_id: "org-test", title: "MCP E2E smoke test", description: "One controlled test task", priority: 2, status: "queued" });
+  });
+
+  it("rejects invalid MCP task input before touching D1", async () => {
+    let batchCalls = 0;
+    const db = {
+      prepare: () => ({ bind: () => ({}) }),
+      batch: async () => { batchCalls += 1; return []; }
+    } as unknown as D1Database;
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 4, method: "tools/call",
+        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title: "   ", priority: 9 } }
+      })
+    }), { ...env, DB: db, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { message: "invalid_task_input" } });
+    expect(batchCalls).toBe(0);
+  });
+
+  it("does not create an MCP task when the organization does not exist", async () => {
+    const db = {
+      prepare: (sql: string) => ({ bind: (..._values: unknown[]) => ({ sql }) }),
+      batch: async () => [{ meta: { changes: 0 } }, { meta: { changes: 0 } }]
+    } as unknown as D1Database;
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 5, method: "tools/call",
+        params: { name: "paperclip_create_task", arguments: { organization_id: "missing-org", title: "Should not exist" } }
+      })
+    }), { ...env, DB: db, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: { message: "organization_not_found" } });
+  });
+
   it("serves the static dashboard outside API routes", async () => {
     const response = await worker.fetch(new Request("https://example.test/"), env);
     expect(await response.text()).toBe("dashboard");
