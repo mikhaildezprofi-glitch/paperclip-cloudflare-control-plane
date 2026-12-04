@@ -254,3 +254,6 @@ Cloudflare API подтвердил наличие четырёх secret binding
 Проверка была только metadata-list: значения секретов не читались, не выводились и не менялись. Наличие bindings подтверждено; корректность их значений и достижимость Hermes endpoint этим не доказаны. Credentialed runtime preflight остаётся открытым до безопасного вызова через разрешённый runtime credential path.
 
 Дополнительно усилен тест Hermes preflight: он проверяет, что Worker делает только два GET-запроса к `/v1/capabilities` и `/v1/toolsets` и передаёт API key только в Authorization: Bearer header, не помещая его в URL или тело.
+
+
+- **CI после обновления статуса и документации:** run #403 (`47429711095`) на commit `75a21641ef28eb57500664a1f06da9a160bcdaaa` — success; frozen install, deploy guard, TypeScript и Vitest прошли; 39/39 тестов.
