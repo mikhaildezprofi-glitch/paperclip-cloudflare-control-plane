@@ -297,3 +297,23 @@ Cloudflare API подтвердил наличие четырёх secret binding
 - Hermes credentials/preflight остаются неподтверждёнными; secret values не читались и не менялись.
 
 **Статус:** durable idempotency implementation + CI acceptance завершены на уровне feature branch. Этап 2 остаётся В РАБОТЕ до test deployment, credentialed MCP handshake и реального Hermes preflight. Следующий шаг — безопасный test-only deploy path для миграции 0011 и smoke checks; production не затрагивать.
+
+
+## Этап 2 — test deployment и runtime smoke checks (2026-12-05)
+
+**Test-only deployment:**
+- Временно добавлена каноническая feature-ветка в push trigger `.github/workflows/deploy-test.yml`, выполнен deploy в изолированный Worker `paperclip-cloudflare-control-plane-test`, после чего trigger возвращён к исходному ограничению `feature/mobile-control-center`.
+- Deployment run `47433365375` завершился success. В этом запуске Wrangler сообщил `No migrations to apply`, поскольку миграция `0011_mcp_idempotency.sql` уже была успешно применена предыдущим test deployment run `47432907532` (в логах явно отмечена `0011_mcp_idempotency.sql — success`). Worker обновлён до версии с MCP argument-level idempotency keys.
+- CI run `47433447810` на commit `287abc255ff46a3848b4b37754a3804221a068de` — success; после восстановления ограниченного deploy trigger TypeScript и Vitest прошли.
+- Runtime smoke checks после последнего deploy: `GET /health` → HTTP 200, `status=ok`, `environment=test`; unauthenticated `POST /mcp` initialize → HTTP 401 `mcp_unauthorized`. Последнее подтверждает, что MCP credential настроен (иначе Worker вернул бы 503), но значение токена не раскрывает.
+- Smoke POST не содержал Authorization и не вызвал tools; никаких записей не создавал.
+
+**Интеграционный интерфейс уточнён:**
+- `idempotency_key` включён в inputSchema как обязательный аргумент всех трёх write tools. Это позволяет MCP-клиенту передавать ключ в обычном tool call, без необходимости динамически менять HTTP headers. Транспортный `Idempotency-Key` header остаётся поддерживаемым fallback; при передаче обоих значений они должны совпадать.
+
+**Открытые проверки и границы:**
+- Credentialed MCP initialize → notifications/initialized → tools/list ещё не выполнен через реальный внешний MCP client. Публичный smoke check намеренно был без авторизации.
+- Реальный Hermes `/api/hermes/preflight` не выполнен: для него нужен HUB_ADMIN_TOKEN или assistant-authenticated path; значения секретов не читались и не менялись.
+- Автономный executor, который запускает агента/выполняет GitHub workflow по принятой задаче, ещё не создан. Текущий Worker принимает/хранит/назначает задачи, но не завершает полный unattended project loop.
+
+**Статус:** idempotency code, CI, test D1 migration и test Worker deployment подтверждены. Этап 2 остаётся В РАБОТЕ до реального credentialed MCP handshake и Hermes preflight. После закрытия этих gates перейти к Этапу 3 — безопасный executor/runtime и восстановление задач.
