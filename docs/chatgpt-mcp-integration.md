@@ -19,7 +19,7 @@ The REST API under `/api/assistant/*` supports the same persistent threads/messa
 
 - Never use `HUB_ADMIN_TOKEN` as the ChatGPT connector credential.
 - Create a separate random secret named `PAPERCLIP_ASSISTANT_TOKEN` in the test Worker.
-- The MCP credential can create/read chat tasks and read task results; it cannot create agents, change organizations, access the terminal, read provider secrets or deploy code.
+- The MCP credential can create/read chat tasks and read task results; it cannot create agents, change organizations, access the terminal, read provider secrets or deploy code. All three MCP write tools require a valid `Idempotency-Key` HTTP header (8–128 characters from letters, digits, `.`, `_`, `:`, `-`).
 - Keep the token in the connector's secret/bearer authentication field. Do not paste it into chat messages, task descriptions, source code or GitHub.
 - Rotate/revoke the secret in Cloudflare if connector access is no longer needed.
 - MCP and assistant routes are not enabled until the Worker secret is configured and the branch is deployed.
@@ -49,6 +49,10 @@ If the ChatGPT account/workspace exposes custom MCP connectors:
 5. Test read-only tools first (`paperclip_list_organizations`, `paperclip_list_tasks`), then send a harmless test prompt to a dedicated test organization.
 
 Exact menu names and custom connector availability depend on the ChatGPT client and plan. The connector must be explicitly added by the user; a Worker endpoint alone does not automatically grant this chat a new tool.
+
+## Idempotent writes
+
+`paperclip_create_task`, `paperclip_create_chat_thread`, and `paperclip_send_chat_message` require the `Idempotency-Key` HTTP header. The key is scoped to the tool name and stored in D1 with a SHA-256 hash of the normalized request and the original successful result. Repeating the same tool call with the same key and payload returns the original result without creating another task/thread/message. Reusing the key with a different payload returns HTTP 409 (`idempotency_key_reused_with_different_payload`). A concurrent request still being committed returns HTTP 409 (`idempotency_request_in_progress`). Missing or malformed keys return HTTP 400. Keep a key stable across retries of one logical operation; use a new key for a genuinely new operation.
 
 ## API notes
 
