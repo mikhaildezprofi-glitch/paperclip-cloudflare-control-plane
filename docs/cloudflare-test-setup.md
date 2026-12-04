@@ -64,7 +64,7 @@ Guard запрещает неподходящее имя Worker, не-test ок�
 - GET `/health` → `status=ok`, `environment=test`.
 - GET `/api/organizations` без Bearer token → HTTP 401, административный API закрыт.
 - GET `/mcp` → HTTP 405, ожидаемо: MCP принимает только POST.
-- GitHub Actions deploy-test run #3 завершился успешно после применения удалённых тестовых D1 migrations.
+- GitHub Actions deploy-test run #4 завершился успешно после применения удалённых тестовых D1 migrations.
 
 Не проверено:
 - Наличие runtime secrets `HUB_ADMIN_TOKEN` и `PAPERCLIP_ASSISTANT_TOKEN`.
