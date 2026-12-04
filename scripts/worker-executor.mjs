@@ -5,7 +5,6 @@ const API_BASE = (process.env.PAPERCLIP_API_BASE_URL || "").replace(/\/$/, "");
 const TOKEN = process.env.PAPERCLIP_AGENT_TOKEN || "";
 const EXPECTED_REPOSITORY = process.env.PAPERCLIP_EXECUTOR_REPOSITORY || "";
 const EXPECTED_REF = process.env.PAPERCLIP_EXECUTOR_REF || "feature/autonomous-project-hub";
-const POLL_ONLY = process.env.PAPERCLIP_EXECUTOR_POLL_ONLY === "true";
 
 function fail(message) {
   console.error(message);
@@ -45,7 +44,7 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
       heartbeatBusy = true;
       try {
         const result = await api("/agent/heartbeat", { method: "POST" });
-        if (result.alive !== true) leaseLost = true;
+        if (result.alive !== true || result.task_active !== true) leaseLost = true;
       } catch {
         leaseLost = true;
         console.error("Heartbeat failed; stopping execution to avoid reporting after lease loss.");
@@ -57,7 +56,8 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
     const runFixed = (command, args, timeoutMs = 8 * 60 * 1000) => new Promise((resolve, reject) => {
       if (leaseLost) return reject(new Error("lease_lost"));
       console.log(`RUN ${command} ${args.join(" ")}`);
-      const child = spawn(command, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: process.env });
+      const { PAPERCLIP_AGENT_TOKEN: _agentToken, ...childEnv } = process.env;
+      const child = spawn(command, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
       let output = "";
       let timedOut = false;
       const append = chunk => { output = (output + chunk.toString()).slice(-12000); };
