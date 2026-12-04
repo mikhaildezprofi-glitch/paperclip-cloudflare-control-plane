@@ -495,7 +495,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         { name: "paperclip_create_task", description: "Create one queued task in an existing Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1, maxLength: 200 }, description: { type: "string", maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "title", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["thread_id", "content", "idempotency_key"], additionalProperties: false } },
-        { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } }
+        { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } },
+        { name: "paperclip_check_hermes_preflight", description: "Run a read-only Hermes connectivity and safe-toolset preflight. Returns sanitized readiness details and never exposes credentials.", inputSchema: { type: "object", properties: {}, additionalProperties: false } }
       ]}
     });
     if (rpc.method === "tools/call") {
@@ -578,6 +579,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
+      } else if (name === "paperclip_check_hermes_preflight") {
+        const preflight = await checkHermesSafety(env);
+        data = { hermes_preflight: await preflight.json() };
       } else if (name === "paperclip_get_task_result") {
         const taskId = typeof args.task_id === "string" ? args.task_id : "";
         const task = await env.DB.prepare("SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?").bind(taskId).first();
