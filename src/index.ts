@@ -539,7 +539,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         const org = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         const title = typeof args.title === "string" ? args.title.trim().slice(0, 200) : "ChatGPT";
         if (!org) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "organization_id_required" } }, 400);
-        const key = mcpIdempotencyKey(request);
+        const key = mcpIdempotencyKey(request, args);
         if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
         const organization = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(org).first();
         if (!organization) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
@@ -559,7 +559,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         if (!/^[0-9a-f-]{36}$/i.test(threadId) || !content || content.length > 10000 || priority < 1 || priority > 5) {
           return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_thread_content_or_priority" } }, 400);
         }
-        const key = mcpIdempotencyKey(request);
+        const key = mcpIdempotencyKey(request, args);
         if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
         const thread = await env.DB.prepare("SELECT id, organization_id FROM assistant_threads WHERE id = ?").bind(threadId).first<{ id: string; organization_id: string }>();
         if (!thread) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "thread_not_found" } }, 404);
