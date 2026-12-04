@@ -1,4 +1,5 @@
 name: Paperclip Read-only Worker Executor
+# execution tick: e2e-worker-20261204T235329Z
 
 on:
   push:
