@@ -2,7 +2,7 @@ name: Deploy test Worker
 
 on:
   push:
-    branches: [feature/mobile-control-center]
+    branches: [feature/mobile-control-center, feature/autonomous-project-hub]
   workflow_dispatch:
 
 permissions:
