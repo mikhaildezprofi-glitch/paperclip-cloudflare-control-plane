@@ -219,6 +219,66 @@ describe("Worker routes", () => {
     expect(await response.json()).toMatchObject({ error: "mcp_unauthorized" });
   });
 
+  it("fails closed with service unavailable when the MCP token is not configured", async () => {
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })
+    }), env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "mcp_unauthorized" });
+  });
+
+  it("completes the MCP initialize and ping handshake", async () => {
+    const configuredEnv = { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" };
+    const initialize = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer mcp-test-secret",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream"
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "paperclip-contract-test", version: "1.0.0" }
+        }
+      })
+    }), configuredEnv);
+    expect(initialize.status).toBe(200);
+    expect(await initialize.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: 10,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "paperclip-control-plane", version: "1.0.0" }
+      }
+    });
+
+    const ping = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "ping" })
+    }), configuredEnv);
+    expect(ping.status).toBe(200);
+    expect(await ping.json()).toMatchObject({ jsonrpc: "2.0", id: 11, result: {} });
+  });
+
+  it("acknowledges the initialized notification without a JSON-RPC body", async () => {
+    const response = await worker.fetch(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-test-secret", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
+    }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+    expect(response.status).toBe(202);
+    expect(await response.text()).toBe("");
+  });
+
   it("advertises the task creation tool through MCP discovery", async () => {
     const response = await worker.fetch(new Request("https://example.test/mcp", {
       method: "POST",
@@ -227,6 +287,14 @@ describe("Worker routes", () => {
     }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
     const payload = await response.json() as { result: { tools: Array<{ name: string; inputSchema: { required?: string[] } }> } };
     expect(response.status).toBe(200);
+    expect(payload.result.tools.map(tool => tool.name)).toEqual([
+      "paperclip_list_organizations",
+      "paperclip_list_tasks",
+      "paperclip_create_task",
+      "paperclip_create_chat_thread",
+      "paperclip_send_chat_message",
+      "paperclip_get_task_result"
+    ]);
     expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title"]);
   });
 
