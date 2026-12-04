@@ -361,7 +361,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       // Fill the remaining daily budget, then prove a 21st new run is not admitted.
       const quotaSeedStatements: D1PreparedStatement[] = [];
-      for (let index = 0; index < 18; index += 1) {
+      for (let index = 0; index < 16; index += 1) {
         const seedTaskId = crypto.randomUUID();
         quotaSeedStatements.push(env.DB.prepare(
           "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, ?, '', 3, 'succeeded')"
