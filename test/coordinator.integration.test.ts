@@ -174,7 +174,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(11);
+    expect(migrationCount?.total).toBe(12);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
@@ -470,13 +470,38 @@ describe("Paperclip D1 and Hermes integration", () => {
       expect(await lateCompletionResponse.json()).toMatchObject({ error: "task_completion_conflict" });
 
       await runCron();
+      let backedOffChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(backedOffChild).toMatchObject({
+        status: "queued",
+        assigned_agent_id: null,
+        attempts: 1
+      });
+      expect(backedOffChild?.next_attempt_at).toBeTruthy();
+      const earlyRetry = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE id = ? AND next_attempt_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+      ).bind(retryChildId).first<{ total: number }>();
+      expect(earlyRetry?.total).toBe(1);
+
+      await runCron();
+      backedOffChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(backedOffChild).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1 });
+
+      await env.DB.prepare(
+        "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+      ).bind(retryChildId).run();
+      await runCron();
       const retriedChild = await env.DB.prepare(
-        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
-      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string; attempts: number }>();
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
       expect(retriedChild).toMatchObject({
         status: "running",
         assigned_agent_id: workerPayload.agent.id,
-        attempts: 2
+        attempts: 2,
+        next_attempt_at: null
       });
       const exhaustedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
@@ -487,7 +512,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
       expect(releasedWorker?.status).toBe("idle");
       const retryEvent = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND message LIKE '%попытка 1'"
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND message LIKE '%повтор 1/3 не раньше%'"
       ).bind(retryChildId).first<{ total: number }>();
       expect(retryEvent?.total).toBe(1);
       const exhaustedEvent = await env.DB.prepare(
@@ -1162,6 +1187,62 @@ describe("Paperclip D1 and Hermes integration", () => {
     });
     expect(externalWorker?.status).toBe("idle");
     expect(githubWorker?.status).toBe("working");
+  });
+
+  it("dispatches fairly across organizations instead of draining one organization first", async () => {
+    const createOrganization = async (name: string) => {
+      const response = await api("/api/organizations", "POST", { name });
+      expect(response.status).toBe(201);
+      const payload = await response.json() as { organization: { id: string } };
+      return payload.organization.id;
+    };
+    const createWorker = async (organizationId: string, name: string) => {
+      const response = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name,
+        role: "worker",
+        provider: "external"
+      });
+      expect(response.status).toBe(201);
+    };
+    const orgA = await createOrganization("Fair Queue Org A");
+    const orgB = await createOrganization("Fair Queue Org B");
+    await Promise.all([
+      createWorker(orgA, "A Worker 1"),
+      createWorker(orgA, "A Worker 2"),
+      createWorker(orgB, "B Worker 1"),
+      createWorker(orgB, "B Worker 2")
+    ]);
+
+    const parentA = crypto.randomUUID();
+    const parentB = crypto.randomUUID();
+    const tasksA = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    const tasksB = [crypto.randomUUID(), crypto.randomUUID()];
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Fair parent A', '', 3, 'succeeded', 0)").bind(parentA, orgA),
+      env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Fair parent B', '', 3, 'succeeded', 0)").bind(parentB, orgB),
+      ...tasksA.map((id, index) => env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, ?, '', 2, 'queued', ?, 1)").bind(id, orgA, "Org A task " + index, parentA)),
+      ...tasksB.map((id, index) => env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, ?, '', 2, 'queued', ?, 1)").bind(id, orgB, "Org B task " + index, parentB))
+    ]);
+
+    await runCron();
+    const firstWave = await env.DB.prepare(
+      "SELECT organization_id, COUNT(*) AS assigned FROM tasks WHERE id IN (?, ?, ?, ?, ?) AND status = 'running' GROUP BY organization_id"
+    ).bind(...tasksA, ...tasksB).all<{ organization_id: string; assigned: number }>();
+    expect(firstWave.results?.length).toBe(2);
+    expect(firstWave.results?.every(row => row.assigned === 1)).toBe(true);
+
+    await runCron();
+    const secondWave = await env.DB.prepare(
+      "SELECT organization_id, COUNT(*) AS assigned FROM tasks WHERE id IN (?, ?, ?, ?, ?) AND status = 'running' GROUP BY organization_id"
+    ).bind(...tasksA, ...tasksB).all<{ organization_id: string; assigned: number }>();
+    const assignedByOrg = new Map((secondWave.results ?? []).map(row => [row.organization_id, row.assigned]));
+    expect(assignedByOrg.get(orgA)).toBe(2);
+    expect(assignedByOrg.get(orgB)).toBe(2);
+    const remainingA = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE id IN (?, ?, ?) AND status = 'queued'"
+    ).bind(...tasksA).first<{ total: number }>();
+    expect(remainingA?.total).toBe(1);
   });
 
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
