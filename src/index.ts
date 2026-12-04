@@ -257,10 +257,10 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', 'Дочерняя задача отменена после истечения lease родителя' FROM tasks WHERE status = 'cancelled' AND (parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))) AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')"
     ),
     env.DB.prepare(
-      "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts < max_attempts"
+      "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CASE WHEN attempts <= 1 THEN '+15 seconds' WHEN attempts = 2 THEN '+30 seconds' ELSE '+60 seconds' END), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts < max_attempts"
     ),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'requeued', 'Lease истекла; задача возвращена в очередь, попытка ' || attempts FROM tasks WHERE status = 'queued' AND attempts > 0 AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'requeued' AND task_events.message = 'Lease истекла; задача возвращена в очередь, попытка ' || tasks.attempts)"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'requeued', 'Lease истекла; повтор ' || attempts || '/' || max_attempts || ' не раньше ' || next_attempt_at FROM tasks WHERE status = 'queued' AND attempts > 0 AND next_attempt_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'requeued' AND task_events.message = 'Lease истекла; повтор ' || tasks.attempts || '/' || tasks.max_attempts || ' не раньше ' || tasks.next_attempt_at)"
     ),
     env.DB.prepare(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'failed', 'Lease истекла; исчерпан лимит попыток (' || attempts || ')' FROM tasks WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts >= max_attempts AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'failed' AND task_events.message = 'Lease истекла; исчерпан лимит попыток (' || tasks.attempts || ')')"
@@ -286,7 +286,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   }
 
   const queued = await env.DB.prepare(
-    "SELECT id, organization_id, title, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND (task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
+    "SELECT id, organization_id, title, task_depth FROM (SELECT tasks.id, tasks.organization_id, tasks.title, tasks.task_depth, tasks.priority, tasks.created_at, organizations.last_dispatched_at, ROW_NUMBER() OVER (PARTITION BY tasks.organization_id ORDER BY tasks.priority ASC, tasks.created_at ASC) AS org_rank FROM tasks JOIN organizations ON organizations.id = tasks.organization_id WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND (tasks.next_attempt_at IS NULL OR tasks.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND (tasks.task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND (substr(tasks.title, 1, 12) <> '[repo-check]' OR agents.provider = 'github-actions') AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running'))) AS eligible WHERE org_rank = 1 ORDER BY priority ASC, COALESCE(last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, created_at ASC LIMIT 10"
   ).bind(coordinatorReady ? 1 : 0).all<{ id: string; organization_id: string; title: string; task_depth: number }>();
 
   let assigned = 0;
@@ -306,11 +306,14 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
         "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND status = 'idle' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
       ).bind(claimToken, agent.id, agent.id, task.id),
       env.DB.prepare(
-        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), next_attempt_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
       ).bind(agent.id, task.id, agent.id, claimToken, agent.id, task.id),
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
       ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id, agent.id, claimToken),
+      env.DB.prepare(
+        "UPDATE organizations SET last_dispatched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?)"
+      ).bind(task.organization_id, task.id, agent.id),
       env.DB.prepare(
         "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
       ).bind(agent.id, claimToken),
@@ -695,7 +698,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/queue") {
     const result = await env.DB.prepare(
-      "SELECT id, organization_id, title, description, priority, created_at FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL ORDER BY priority ASC, created_at ASC LIMIT 100"
+      "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.next_attempt_at, t.created_at FROM tasks t JOIN organizations o ON o.id = t.organization_id WHERE t.status = 'queued' AND t.assigned_agent_id IS NULL AND (t.next_attempt_at IS NULL OR t.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ORDER BY t.priority ASC, COALESCE(o.last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, t.created_at ASC LIMIT 100"
     ).all();
     return json({ queue: result.results ?? [] });
   }
@@ -707,11 +710,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!agentId) return json({ error: "invalid_agent_id" }, 400);
 
     const task = await env.DB.prepare(
-      "SELECT id, organization_id, status, assigned_agent_id, task_depth FROM tasks WHERE id = ?"
-    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null; task_depth: number }>();
+      "SELECT id, organization_id, status, assigned_agent_id, task_depth, next_attempt_at FROM tasks WHERE id = ?"
+    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null; task_depth: number; next_attempt_at: string | null }>();
     if (!task) return json({ error: "task_not_found" }, 404);
     if (task.status !== "queued" || task.assigned_agent_id) {
       return json({ error: "task_not_assignable" }, 409);
+    }
+    if (task.next_attempt_at && task.next_attempt_at > new Date().toISOString()) {
+      return json({ error: "retry_backoff_active", retry_at: task.next_attempt_at }, 409);
     }
     if (task.task_depth === 0 && (await checkHermesSafety(env)).status !== 200) {
       return json({ error: "coordinator_not_ready", reason: "hermes_preflight_failed" }, 503);
@@ -728,6 +734,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
       ).bind(makeId(), "Задача назначена агенту " + agentId, task.id, agentId, agentId, claimToken),
+      env.DB.prepare(
+        "UPDATE organizations SET last_dispatched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ?)"
+      ).bind(task.organization_id, task.id, agentId),
       env.DB.prepare(
         "UPDATE agents SET claim_token = NULL WHERE id = ? AND claim_token = ?"
       ).bind(agentId, claimToken),
