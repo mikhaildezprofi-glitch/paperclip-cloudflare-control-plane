@@ -305,7 +305,7 @@ describe("Worker routes", () => {
       "paperclip_send_chat_message",
       "paperclip_get_task_result"
     ]);
-    expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title"]);
+    expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title", "idempotency_key"]);
   });
 
   it("creates an MCP task once and replays the same result for duplicate idempotency keys", async () => {
@@ -345,10 +345,10 @@ describe("Worker routes", () => {
 
     const invoke = (requestId: number, title: string) => worker.fetch(new Request("https://example.test/mcp", {
       method: "POST",
-      headers: { authorization: "Bearer mcp-test-secret", "idempotency-key": "task-create-001", "content-type": "application/json" },
+      headers: { authorization: "Bearer mcp-test-secret", "content-type": "application/json" },
       body: JSON.stringify({
         jsonrpc: "2.0", id: requestId, method: "tools/call",
-        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title, description: "One controlled test task", priority: 2 } }
+        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title, description: "One controlled test task", priority: 2, idempotency_key: "task-create-001" } }
       })
     }), { ...env, DB: db, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
 
