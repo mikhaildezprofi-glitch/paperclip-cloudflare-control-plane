@@ -1097,6 +1097,63 @@ describe("Paperclip D1 and Hermes integration", () => {
     }
   }, 20000);
 
+  it("routes [repo-check] tasks to the GitHub Actions worker instead of older external workers", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "GitHub Worker Routing Regression Org"
+    });
+    expect(organizationResponse.status).toBe(201);
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+
+    const externalWorkerResponse = await api("/api/agents", "POST", {
+      organization_id: organizationId,
+      name: "Older External Worker",
+      role: "worker",
+      provider: "external"
+    });
+    expect(externalWorkerResponse.status).toBe(201);
+    const externalWorkerPayload = await externalWorkerResponse.json() as { agent: { id: string } };
+
+    const githubWorkerResponse = await api("/api/agents", "POST", {
+      organization_id: organizationId,
+      name: "GitHub Actions Worker",
+      role: "worker",
+      provider: "github-actions"
+    });
+    expect(githubWorkerResponse.status).toBe(201);
+    const githubWorkerPayload = await githubWorkerResponse.json() as { agent: { id: string } };
+
+    const parentId = crypto.randomUUID();
+    const childId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Completed parent', '', 1, 'succeeded', 0)"
+      ).bind(parentId, organizationId),
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, '[repo-check] GitHub worker routing', '', 1, 'queued', ?, 1)"
+      ).bind(childId, organizationId, parentId)
+    ]);
+
+    await runCron();
+
+    const child = await env.DB.prepare(
+      "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(childId).first<{ status: string; assigned_agent_id: string | null }>();
+    const externalWorker = await env.DB.prepare(
+      "SELECT status FROM agents WHERE id = ?"
+    ).bind(externalWorkerPayload.agent.id).first<{ status: string }>();
+    const githubWorker = await env.DB.prepare(
+      "SELECT status FROM agents WHERE id = ?"
+    ).bind(githubWorkerPayload.agent.id).first<{ status: string }>();
+
+    expect(child).toMatchObject({
+      status: "running",
+      assigned_agent_id: githubWorkerPayload.agent.id
+    });
+    expect(externalWorker?.status).toBe("idle");
+    expect(githubWorker?.status).toBe("working");
+  });
+
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
       name: "Hermes Unavailable Regression Org"
