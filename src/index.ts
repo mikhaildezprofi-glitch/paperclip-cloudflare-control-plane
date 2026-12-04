@@ -710,8 +710,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!agentId) return json({ error: "invalid_agent_id" }, 400);
 
     const task = await env.DB.prepare(
-      "SELECT id, organization_id, status, assigned_agent_id, task_depth, next_attempt_at FROM tasks WHERE id = ?"
-    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; status: string; assigned_agent_id: string | null; task_depth: number; next_attempt_at: string | null }>();
+      "SELECT id, organization_id, title, status, assigned_agent_id, task_depth, next_attempt_at FROM tasks WHERE id = ?"
+    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; title: string; status: string; assigned_agent_id: string | null; task_depth: number; next_attempt_at: string | null }>();
     if (!task) return json({ error: "task_not_found" }, 404);
     if (task.status !== "queued" || task.assigned_agent_id) {
       return json({ error: "task_not_assignable" }, 409);
@@ -726,10 +726,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const claimToken = makeId();
     const assignment = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND organization_id = ? AND status = 'idle' AND claim_token IS NULL AND role = ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
-      ).bind(claimToken, agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker", agentId, task.id),
+        "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND organization_id = ? AND status = 'idle' AND claim_token IS NULL AND role = ? AND (? = 0 OR provider = 'github-actions') AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
+      ).bind(claimToken, agentId, task.organization_id, task.task_depth === 0 ? "coordinator" : "worker", task.title.startsWith("[repo-check]") ? 1 : 0, agentId, task.id),
       env.DB.prepare(
-        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), next_attempt_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
       ).bind(agentId, task.id, agentId, claimToken, agentId, task.id),
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
