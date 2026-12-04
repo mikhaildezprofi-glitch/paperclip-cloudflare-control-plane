@@ -1121,8 +1121,12 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       }
       const statements: D1PreparedStatement[] = [];
       // An empty plan means one worker should execute the original task, not that it is complete.
+      // The dedicated E2E profile must still satisfy the executor's explicit [repo-check] allowlist.
+      const isWorkerE2E = /^\\[e2e-worker\\]/i.test(task.title);
       const executionSubtasks = plan.subtasks.length > 0 ? plan.subtasks : [{
-        title: "Исполнение: " + task.title.slice(0, 180),
+        title: isWorkerE2E
+          ? "[repo-check] Paperclip worker E2E repository validation"
+          : "Исполнение: " + task.title.slice(0, 180),
         description: task.description,
         priority: task.priority
       }];
