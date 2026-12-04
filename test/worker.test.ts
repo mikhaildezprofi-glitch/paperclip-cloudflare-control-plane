@@ -303,9 +303,40 @@ describe("Worker routes", () => {
       "paperclip_create_task",
       "paperclip_create_chat_thread",
       "paperclip_send_chat_message",
-      "paperclip_get_task_result"
+      "paperclip_get_task_result",
+      "paperclip_check_hermes_preflight"
     ]);
     expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title", "idempotency_key"]);
+  });
+
+  it("runs a sanitized Hermes preflight through the authenticated MCP tool", async () => {
+    const originalFetch = globalThis.fetch;
+    const seen: Array<{ url: string; authorization: string | null }> = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seen.push({ url, authorization: new Headers(init?.headers).get("authorization") });
+      if (url.endsWith("/v1/capabilities")) {
+        return Response.json({ platform: "hermes-agent", model: "hermes-test-model", auth: { required: true }, features: { responses_api: true } });
+      }
+      return Response.json([{ name: "memory", enabled: true }]);
+    };
+    try {
+      const response = await worker.fetch(new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer mcp-test-secret", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "paperclip_check_hermes_preflight", arguments: {} } })
+      }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret", HERMES_API_URL: "https://hermes.example", HERMES_API_KEY: "hermes-private-secret" });
+      const payload = await response.json() as { result: { content: Array<{ text: string }> } };
+      const textResult = payload.result.content[0].text;
+      expect(response.status).toBe(200);
+      expect(JSON.parse(textResult)).toMatchObject({ hermes_preflight: { ready: true, configured: true, platform: "hermes-agent", model: "hermes-test-model", enabled_toolsets: ["memory"] } });
+      expect(textResult).not.toContain("hermes-private-secret");
+      expect(seen).toHaveLength(2);
+      expect(seen.map(item => item.url)).toEqual(["https://hermes.example/v1/capabilities", "https://hermes.example/v1/toolsets"]);
+      expect(seen.every(item => item.authorization === "Bearer hermes-private-secret")).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("creates an MCP task once and replays the same result for duplicate idempotency keys", async () => {
