@@ -12,6 +12,7 @@ Available MCP tools:
 - `paperclip_create_chat_thread` — create a persistent conversation.
 - `paperclip_send_chat_message` — write a prompt into the conversation and create a queued Paperclip task.
 - `paperclip_get_task_result` — read task status, event history, Hermes coordinator output and errors.
+- `paperclip_check_hermes_preflight` — perform a read-only authenticated Hermes connectivity and safe-toolset check; returns sanitized readiness details and never exposes the Hermes API key.
 
 The REST API under `/api/assistant/*` supports the same persistent threads/messages/results and accepts either the admin token (for the PWA) or the scoped assistant token.
 
@@ -19,7 +20,7 @@ The REST API under `/api/assistant/*` supports the same persistent threads/messa
 
 - Never use `HUB_ADMIN_TOKEN` as the ChatGPT connector credential.
 - Create a separate random secret named `PAPERCLIP_ASSISTANT_TOKEN` in the test Worker.
-- The MCP credential can create/read chat tasks and read task results; it cannot create agents, change organizations, access the terminal, read provider secrets or deploy code. All three MCP write tools require an `idempotency_key` argument (8–128 characters from letters, digits, `.`, `_`, `:`, `-`). A matching `Idempotency-Key` HTTP header is also accepted for clients that support dynamic request headers; if both are supplied, they must match.
+- The MCP credential can create/read chat tasks, read task results, and invoke a read-only Hermes preflight; it cannot create agents, change organizations, access the terminal, read provider secrets or deploy code. All three MCP write tools require an `idempotency_key` argument (8–128 characters from letters, digits, `.`, `_`, `:`, `-`). A matching `Idempotency-Key` HTTP header is also accepted for clients that support dynamic request headers; if both are supplied, they must match.
 - Keep the token in the connector's secret/bearer authentication field. Do not paste it into chat messages, task descriptions, source code or GitHub.
 - Rotate/revoke the secret in Cloudflare if connector access is no longer needed.
 - MCP and assistant routes are not enabled until the Worker secret is configured and the branch is deployed.
