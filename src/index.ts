@@ -458,13 +458,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         const organizationId = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         const title = typeof args.title === "string" ? args.title.trim() : "";
         const description = typeof args.description === "string" ? args.description : "";
-        const priority = args.priority === undefined ? 3 : Number(args.priority);
+        const priorityValue = args.priority;
+        const priority = priorityValue === undefined ? 3 : typeof priorityValue === "number" ? priorityValue : Number.NaN;
         if (!organizationId || !title || title.length > 200 || description.length > 10000 || !Number.isInteger(priority) || priority < 1 || priority > 5) {
           return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_task_input" } }, 400);
         }
         const taskId = makeId();
         const created = await env.DB.batch([
-          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, id, ?, ?, ? FROM organizations WHERE id = ?").bind(taskId, organizationId, title, description, priority, organizationId),
+          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, id, ?, ?, ? FROM organizations WHERE id = ?").bind(taskId, title, description, priority, organizationId),
           env.DB.prepare("INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Задача создана через MCP' FROM tasks WHERE id = ?").bind(makeId(), taskId)
         ]);
         if ((created[0]?.meta?.changes ?? 0) !== 1) {
