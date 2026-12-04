@@ -118,10 +118,16 @@ describe("Worker routes", () => {
     }
   });
 
-  it("accepts Hermes preflight only when all toolsets are disabled", async () => {
+  it("accepts Hermes preflight only when all toolsets are disabled and sends bearer auth to read-only endpoints", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (input: RequestInfo | URL) => {
+    const requests: Array<{ url: string; method: string; authorization: string | null }> = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization")
+      });
       if (url.endsWith("/v1/capabilities")) return Response.json({ platform: "hermes-agent", model: "hermes-agent", auth: { required: true }, features: { responses_api: true } });
       return Response.json([{ name: "terminal", enabled: false }, { name: "memory", enabled: true }]);
     };
@@ -132,6 +138,10 @@ describe("Worker routes", () => {
       }), configuredEnv);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ ready: true, enabled_toolsets: ["memory"] });
+      expect(requests).toEqual([
+        { url: "https://hermes.example/v1/capabilities", method: "GET", authorization: "Bearer hermes-secret" },
+        { url: "https://hermes.example/v1/toolsets", method: "GET", authorization: "Bearer hermes-secret" }
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
     }
