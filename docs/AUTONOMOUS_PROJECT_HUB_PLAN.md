@@ -59,7 +59,9 @@
 ### Этап 2 — Agent/Executor contracts и Hermes
 - Зафиксировать версии контрактов агента и executor; выполнить реальный HTTPS + Bearer preflight, MCP initialize/tools/list и безопасный end-to-end create/claim/complete flow.
 - Разделить coordinator tools и worker tools; минимальные scopes; idempotency; лимиты выполнения и артефактов; секреты не передаются недоверенным исполнителям.
-- Приёмка: реальный вызов проходит от задачи до результата; повтор не создаёт дубликат; недоверенный prompt не может расширить tool permissions.
+- Реализованы durable MCP idempotency для трёх write tools и read-only MCP-инструмент `paperclip_check_hermes_preflight`, который использует Worker secrets и возвращает только sanitized readiness details.
+- Осталось: выполнить credentialed MCP initialize/notifications/tools-list через реальный внешний клиент, реальный Hermes preflight на test Worker и безопасный end-to-end create/claim/complete цикл.
+- Приёмка: реальный вызов проходит от задачи до результата; повтор не создаёт дубликат; недоверенный prompt не может расширить tool permissions; Hermes credentials не раскрываются.
 
 ### Этап 3 — Durable workflow engine
 - Ввести/доработать state machine проекта и задач, dependencies, checkpoints, fencing tokens, bounded retries/backoff, timeouts, cancel/pause/resume, deduplication, recovery, concurrency и fairness.
