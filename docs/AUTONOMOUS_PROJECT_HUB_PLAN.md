@@ -155,3 +155,14 @@
 - Точный CI на SHA `163f7a...` подтверждён; для нового plan commit в ветке `feature/autonomous-project-hub` будет отдельный CI.
 
 **Статус Этапа 0:** частично выполнен, baseline зафиксирован. Перед закрытием этапа нужно сверить runtime secrets и выполнить безопасный MCP preflight. Production не затрагивался. Следующий этап пока не начинать.
+
+
+## Статус выполнения на 2026-12-05
+
+- **Этап 0 — baseline:** ЗАВЕРШЁН по части инвентаризации репозитория, веток/PR, CI, миграций, тестового deployment и публичных smoke checks. Health test Worker отвечает `status=ok, environment=test`; защищённый `GET /api/organizations` без Bearer token отвечает HTTP 401; `GET /mcp` отвечает HTTP 405, что ожидаемо для POST-only MCP transport.
+- **Перенос проверки:** credentialed MCP initialize/tools/list и Hermes preflight требуют подтверждённого runtime credential/endpoint. Значения секретов недоступны через GitHub и не запрашиваются в чате. Эти проверки перенесены в Этап 2; это не считается успешной интеграцией.
+- **Этап 1 — предварительный аудит:** текущая линия `feature/mobile-control-center` имеет успешные CI run `47427934761` на baseline SHA `163f7a...` и test deploy run `47396028219`; deploy job подтверждает удалённое применение тестовых D1 migrations и deploy test Worker. Существующий `pnpm run check` выполняет predeploy script syntax check, TypeScript и Vitest; CI также проверяет отказ guard на placeholders и базовую конфигурацию.
+- **Найденный долг Этапа 1:** в корне feature/mobile-control-center отсутствует `pnpm-lock.yaml`, а CI и deploy workflow используют `pnpm install --no-frozen-lockfile`. Следовательно, сборка сейчас проходит, но dependency resolution не зафиксирован lockfile. Добавить lockfile и перейти на frozen install — обязательная задача Этапа 1.
+- **Найденные docs drift:** MCP integration doc перечисляет 5 tools вместо фактических 6; cloudflare-test-setup и Hermes protocol docs содержат устаревшие statements о неразвёрнутом Worker/неприменённых миграциях. Исправить документацию в Этапе 1.
+- **Текущий исполнительный HEAD:** плановая ветка `feature/autonomous-project-hub`; последний документный commit до этого обновления: `3cf08e1580667fe205df5f92618fb98ec86f48d1`. Main не изменялся.
+- **Следующая работа:** Этап 1 — зафиксировать зависимости lockfile, исправить docs drift, проверить все миграции/тесты на канонической ветке и получить CI evidence на её актуальном HEAD. Не делать production deploy и не сливать PR #1 автоматически.
