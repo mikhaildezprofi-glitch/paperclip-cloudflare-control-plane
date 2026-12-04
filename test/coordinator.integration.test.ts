@@ -40,6 +40,126 @@ describe("Paperclip D1 and Hermes integration", () => {
     expect(asset.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
+  it("dispatches an execution child when Hermes returns an empty plan", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/capabilities") {
+        return Response.json({
+          platform: "hermes-agent",
+          model: "test-hermes",
+          auth: { required: true },
+          features: { responses_api: true }
+        });
+      }
+      if (url.pathname === "/v1/toolsets") {
+        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+      }
+      if (url.pathname === "/v1/runs" && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as { session_id: string };
+        const isSummary = payload.session_id.endsWith("-summary");
+        return Response.json({
+          run_id: isSummary ? "run_empty_plan_summary" : "run_empty_plan_execution",
+          status: "started"
+        }, { status: 202 });
+      }
+      if (url.pathname === "/v1/runs/run_empty_plan_execution") {
+        return Response.json({
+          run_id: "run_empty_plan_execution",
+          status: "completed",
+          output: JSON.stringify({ subtasks: [] })
+        });
+      }
+      if (url.pathname === "/v1/runs/run_empty_plan_summary") {
+        return Response.json({
+          run_id: "run_empty_plan_summary",
+          status: "completed",
+          output: JSON.stringify({ summary: "Исполнитель подтвердил выполнение исходной задачи." })
+        });
+      }
+      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
+    };
+
+    try {
+      const organizationResponse = await api("/api/organizations", "POST", {
+        name: "Empty Plan Execution Regression Org"
+      });
+      const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+      const organizationId = organizationPayload.organization.id;
+
+      const coordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Empty Plan Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const coordinatorPayload = await coordinatorResponse.json() as { agent: { id: string } };
+
+      const workerResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Empty Plan Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const workerPayload = await workerResponse.json() as { agent: { id: string }; agent_token: string };
+
+      const taskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Empty plan execution regression",
+        description: "Выполнить проверяемую smoke-проверку и вернуть фактический результат.",
+        priority: 2
+      });
+      const taskPayload = await taskResponse.json() as { task: { id: string } };
+      const taskId = taskPayload.task.id;
+
+      // Dispatch the root to the coordinator, submit the plan, then process its empty result.
+      await runCron();
+      await runCron();
+      await runCron();
+
+      const rootBeforeExecution = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string }>();
+      const child = await env.DB.prepare(
+        "SELECT id, title, description, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
+      ).bind(taskId).first<{ id: string; title: string; description: string; status: string; assigned_agent_id: string }>();
+      expect(rootBeforeExecution?.status).toBe("running");
+      expect(child).toMatchObject({
+        title: "Исполнение: Empty plan execution regression",
+        description: "Выполнить проверяемую smoke-проверку и вернуть фактический результат.",
+        status: "running",
+        assigned_agent_id: workerPayload.agent.id
+      });
+      const prematureSuccess = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'succeeded'"
+      ).bind(taskId).first<{ total: number }>();
+      expect(prematureSuccess?.total).toBe(0);
+
+      const completionResponse = await worker.fetch(new Request(
+        "https://paperclip.test/agent/tasks/" + child?.id + "/complete",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + workerPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Smoke-проверка выполнена; результат подтверждён." })
+        }
+      ), env);
+      expect(completionResponse.status).toBe(200);
+
+      // The parent can only succeed after the worker has supplied a terminal result.
+      await runCron();
+      await runCron();
+      const rootAfterExecution = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string }>();
+      expect(rootAfterExecution?.status).toBe("succeeded");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("applies every migration and completes task → plan → worker → summary", async () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
@@ -976,136 +1096,6 @@ describe("Paperclip D1 and Hermes integration", () => {
       globalThis.fetch = originalFetch;
     }
   }, 20000);
-
-  // CI branch: validate the empty-plan regression against the hosted Workers runtime.
-  it("dispatches an execution child when Hermes returns an empty plan", async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = new URL(String(input));
-      if (url.pathname === "/v1/capabilities") {
-        return Response.json({
-          platform: "hermes-agent",
-          model: "test-hermes",
-          auth: { required: true },
-          features: { responses_api: true }
-        });
-      }
-      if (url.pathname === "/v1/toolsets") {
-        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
-      }
-      if (url.pathname === "/v1/runs" && init?.method === "POST") {
-        const payload = JSON.parse(String(init.body)) as { session_id: string };
-        const isSummary = payload.session_id.endsWith("-summary");
-        return Response.json({
-          run_id: isSummary ? "run_empty_plan_summary" : "run_empty_plan_execution",
-          status: "started"
-        }, { status: 202 });
-      }
-      if (url.pathname === "/v1/runs/run_empty_plan_execution") {
-        return Response.json({
-          run_id: "run_empty_plan_execution",
-          status: "completed",
-          output: JSON.stringify({ subtasks: [] })
-        });
-      }
-      if (url.pathname === "/v1/runs/run_empty_plan_summary") {
-        return Response.json({
-          run_id: "run_empty_plan_summary",
-          status: "completed",
-          output: JSON.stringify({ summary: "Исполнитель подтвердил выполнение исходной задачи." })
-        });
-      }
-      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
-    };
-
-    try {
-      const organizationResponse = await api("/api/organizations", "POST", {
-        name: "Empty Plan Execution Regression Org"
-      });
-      const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
-      const organizationId = organizationPayload.organization.id;
-
-      const coordinatorResponse = await api("/api/agents", "POST", {
-        organization_id: organizationId,
-        name: "Empty Plan Coordinator",
-        role: "coordinator",
-        provider: "hermes"
-      });
-      const coordinatorPayload = await coordinatorResponse.json() as { agent: { id: string } };
-
-      const workerResponse = await api("/api/agents", "POST", {
-        organization_id: organizationId,
-        name: "Empty Plan Worker",
-        role: "worker",
-        provider: "test"
-      });
-      const workerPayload = await workerResponse.json() as { agent: { id: string }; agent_token: string };
-
-      const taskResponse = await api("/api/tasks", "POST", {
-        organization_id: organizationId,
-        title: "Empty plan execution regression",
-        description: "Выполнить проверяемую smoke-проверку и вернуть фактический результат.",
-        priority: 2
-      });
-      const taskPayload = await taskResponse.json() as { task: { id: string } };
-      const taskId = taskPayload.task.id;
-
-      // Dispatch the root to the coordinator, submit the plan, then process its empty result.
-      await runCron();
-      await runCron();
-      await runCron();
-
-      const rootBeforeExecution = await env.DB.prepare(
-        "SELECT status FROM tasks WHERE id = ?"
-      ).bind(taskId).first<{ status: string }>();
-      const child = await env.DB.prepare(
-        "SELECT id, title, description, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
-      ).bind(taskId).first<{ id: string; title: string; description: string; status: string; assigned_agent_id: string }>();
-      const debugEvents = await env.DB.prepare(
-        "SELECT event_type, message FROM task_events WHERE task_id = ? ORDER BY created_at ASC"
-      ).bind(taskId).all<{ event_type: string; message: string }>();
-      const debugRuns = await env.DB.prepare(
-        "SELECT phase, status, last_error, output_text FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC"
-      ).bind(taskId).all<{ phase: string; status: string; last_error: string | null; output_text: string | null }>();
-      expect(rootBeforeExecution?.status, JSON.stringify({
-        events: debugEvents.results,
-        runs: debugRuns.results
-      })).toBe("running");
-      expect(child).toMatchObject({
-        title: "Исполнение: Empty plan execution regression",
-        description: "Выполнить проверяемую smoke-проверку и вернуть фактический результат.",
-        status: "running",
-        assigned_agent_id: workerPayload.agent.id
-      });
-      const prematureSuccess = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'succeeded'"
-      ).bind(taskId).first<{ total: number }>();
-      expect(prematureSuccess?.total).toBe(0);
-
-      const completionResponse = await worker.fetch(new Request(
-        "https://paperclip.test/agent/tasks/" + child?.id + "/complete",
-        {
-          method: "POST",
-          headers: {
-            authorization: "Bearer " + workerPayload.agent_token,
-            "content-type": "application/json"
-          },
-          body: JSON.stringify({ status: "succeeded", summary: "Smoke-проверка выполнена; результат подтверждён." })
-        }
-      ), env);
-      expect(completionResponse.status).toBe(200);
-
-      // The parent can only succeed after the worker has supplied a terminal result.
-      await runCron();
-      await runCron();
-      const rootAfterExecution = await env.DB.prepare(
-        "SELECT status FROM tasks WHERE id = ?"
-      ).bind(taskId).first<{ status: string }>();
-      expect(rootAfterExecution?.status).toBe("succeeded");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
 
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
