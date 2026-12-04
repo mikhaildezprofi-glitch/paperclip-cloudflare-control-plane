@@ -232,8 +232,9 @@ describe("Worker routes", () => {
 
   it("creates a queued task through the MCP task tool", async () => {
     let batchCalls = 0;
+    const boundStatements: Array<{ sql: string; values: unknown[] }> = [];
     const db = {
-      prepare: (sql: string) => ({ bind: (..._values: unknown[]) => ({ sql }) }),
+      prepare: (sql: string) => ({ bind: (...values: unknown[]) => { boundStatements.push({ sql, values }); return { sql, values }; } }),
       batch: async (_statements: unknown[]) => {
         batchCalls += 1;
         return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
@@ -251,6 +252,7 @@ describe("Worker routes", () => {
     const result = JSON.parse(payload.result.content[0].text) as { task: { organization_id: string; title: string; description: string; priority: number; status: string } };
     expect(response.status).toBe(200);
     expect(batchCalls).toBe(1);
+    expect(boundStatements[0].values).toEqual([result.task && expect.any(String), "MCP E2E smoke test", "One controlled test task", 2, "org-test"]);
     expect(result.task).toMatchObject({ organization_id: "org-test", title: "MCP E2E smoke test", description: "One controlled test task", priority: 2, status: "queued" });
   });
 
