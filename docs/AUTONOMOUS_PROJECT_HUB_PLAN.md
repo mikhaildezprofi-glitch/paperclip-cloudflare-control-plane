@@ -241,3 +241,16 @@
 - Worker agents пока должны запускаться отдельно и опрашивать `/agent/task`; автономный executor/runtime ещё не создан.
 
 **Статус Этапа 2:** В РАБОТЕ. Следующий шаг — безопасная проверка текущего test Worker MCP endpoint и доступного Hermes endpoint без чтения/изменения secrets. Если runtime credentials отсутствуют, зафиксировать это как provisioning blocker и продолжить реализацию контрактов/изоляции на тестах; не создавать секреты и не подставлять фиктивные значения.
+
+
+### Этап 2 — конфигурация test Worker (read-only inventory, 2026-12-05)
+
+Cloudflare API подтвердил наличие четырёх secret bindings у test Worker по именам и типу `secret_text`:
+- `HUB_ADMIN_TOKEN`
+- `PAPERCLIP_ASSISTANT_TOKEN`
+- `HERMES_API_URL`
+- `HERMES_API_KEY`
+
+Проверка была только metadata-list: значения секретов не читались, не выводились и не менялись. Наличие bindings подтверждено; корректность их значений и достижимость Hermes endpoint этим не доказаны. Credentialed runtime preflight остаётся открытым до безопасного вызова через разрешённый runtime credential path.
+
+Дополнительно усилен тест Hermes preflight: он проверяет, что Worker делает только два GET-запроса к `/v1/capabilities` и `/v1/toolsets` и передаёт API key только в Authorization: Bearer header, не помещая его в URL или тело.
