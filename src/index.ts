@@ -409,6 +409,61 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
+type McpIdempotencyOutcome =
+  | { kind: "result"; data: unknown }
+  | { kind: "error"; status: number; message: string };
+
+async function executeMcpIdempotent(
+  env: Env,
+  toolName: string,
+  key: string,
+  requestHash: string,
+  responseData: unknown,
+  statements: D1PreparedStatement[],
+  successSql: string,
+  successValues: unknown[]
+): Promise<McpIdempotencyOutcome> {
+  const existing = await env.DB.prepare(
+    "SELECT request_hash, claim_id, response_json FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ?"
+  ).bind(toolName, key).first<{ request_hash: string; claim_id: string; response_json: string | null }>();
+
+  if (existing) {
+    if (existing.request_hash !== requestHash) return { kind: "error", status: 409, message: "idempotency_key_reused_with_different_payload" };
+    if (existing.response_json) return { kind: "result", data: JSON.parse(existing.response_json) };
+    return { kind: "error", status: 409, message: "idempotency_request_in_progress" };
+  }
+
+  const claimId = makeId();
+  const responseJson = JSON.stringify(responseData);
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO mcp_idempotency (tool_name, idempotency_key, request_hash, claim_id) VALUES (?, ?, ?, ?)"
+    ).bind(toolName, key, requestHash, claimId),
+    ...statements,
+    env.DB.prepare(
+      "UPDATE mcp_idempotency SET response_json = ? WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ? AND EXISTS (" + successSql + ")"
+    ).bind(responseJson, toolName, key, claimId, ...successValues)
+  ]);
+
+  const saved = await env.DB.prepare(
+    "SELECT request_hash, claim_id, response_json FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ?"
+  ).bind(toolName, key).first<{ request_hash: string; claim_id: string; response_json: string | null }>();
+  if (!saved) return { kind: "error", status: 503, message: "idempotency_state_unavailable" };
+  if (saved.request_hash !== requestHash) return { kind: "error", status: 409, message: "idempotency_key_reused_with_different_payload" };
+  if (saved.response_json) return { kind: "result", data: JSON.parse(saved.response_json) };
+  if (saved.claim_id === claimId) {
+    await env.DB.prepare("DELETE FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?")
+      .bind(toolName, key, claimId).run();
+    return { kind: "error", status: 404, message: "mcp_write_target_not_found" };
+  }
+  return { kind: "error", status: 409, message: "idempotency_request_in_progress" };
+}
+
+function mcpIdempotencyKey(request: Request): string | null {
+  const key = request.headers.get("idempotency-key")?.trim() ?? "";
+  return /^[A-Za-z0-9._:-]{8,128}$/.test(key) ? key : null;
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
