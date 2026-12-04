@@ -344,3 +344,18 @@ Cloudflare API подтвердил наличие четырёх secret binding
 - Safe create → claim → execute → complete через отдельный реальный worker runtime: NOT VERIFIED.
 
 **Статус Stage 2:** остаётся В РАБОТЕ. Следующая инженерная задача — реализовать первый read-only worker executor runtime и подключить его к test Worker через отдельный worker-agent credential. Не считать создание/назначение задачи фактическим исполнением. Production, `main` и production secrets не затрагивать.
+
+
+## Обновление 2026-12-05 — первый runtime executor
+
+Добавлен read-only Worker Executor:
+- `scripts/worker-executor.mjs`;
+- `.github/workflows/paperclip-worker.yml` (ручной запуск, только feature branch, concurrency=1);
+- allowlisted профиль `[repo-check]`, без исполнения task description;
+- только frozen install и typecheck/tests; без push/merge/deploy;
+- worker token не наследуется дочерними процессами;
+- heartbeat теперь сообщает `task_active`, исполнитель останавливается при потере lease.
+
+CI run `47445142053` — success.
+
+**Статус Stage 2:** executor runtime реализован, но E2E ещё НЕ пройден. Остались provisioning отдельного worker-agent и сохранение его token в GitHub Actions secret `PAPERCLIP_AGENT_TOKEN`, затем запуск новой задачи `[repo-check]` и проверка D1 terminal event/result. Не использовать admin, MCP или Hermes token вместо agent token. Не считать ручной workflow запуском успешного E2E без подтверждения реального claim и выполнения команд.
