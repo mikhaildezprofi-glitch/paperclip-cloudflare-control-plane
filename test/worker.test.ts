@@ -410,12 +410,14 @@ describe("Worker routes", () => {
 
   it("does not create an MCP task when the organization does not exist", async () => {
     const db = {
-      prepare: (sql: string) => ({ bind: (..._values: unknown[]) => ({ sql }) }),
-      batch: async () => [{ meta: { changes: 0 } }, { meta: { changes: 0 } }]
+      prepare: (sql: string) => ({ bind: (..._values: unknown[]) => ({
+        first: async () => sql.includes("FROM organizations WHERE id = ?") ? null : null
+      }) }),
+      batch: async () => []
     } as unknown as D1Database;
     const response = await worker.fetch(new Request("https://example.test/mcp", {
       method: "POST",
-      headers: { authorization: "Bearer mcp-test-secret" },
+      headers: { authorization: "Bearer mcp-test-secret", "idempotency-key": "missing-org-001" },
       body: JSON.stringify({
         jsonrpc: "2.0", id: 5, method: "tools/call",
         params: { name: "paperclip_create_task", arguments: { organization_id: "missing-org", title: "Should not exist" } }
