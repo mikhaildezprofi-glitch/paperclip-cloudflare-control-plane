@@ -419,7 +419,7 @@ async function executeMcpIdempotent(
   key: string,
   requestHash: string,
   responseData: unknown,
-  statements: D1PreparedStatement[],
+  buildStatements: (claimId: string) => D1PreparedStatement[],
   successSql: string,
   successValues: unknown[]
 ): Promise<McpIdempotencyOutcome> {
@@ -439,7 +439,7 @@ async function executeMcpIdempotent(
     env.DB.prepare(
       "INSERT OR IGNORE INTO mcp_idempotency (tool_name, idempotency_key, request_hash, claim_id) VALUES (?, ?, ?, ?)"
     ).bind(toolName, key, requestHash, claimId),
-    ...statements,
+    ...buildStatements(claimId),
     env.DB.prepare(
       "UPDATE mcp_idempotency SET response_json = ? WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ? AND EXISTS (" + successSql + ")"
     ).bind(responseJson, toolName, key, claimId, ...successValues)
