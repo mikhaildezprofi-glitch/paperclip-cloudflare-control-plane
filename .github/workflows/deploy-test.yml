@@ -2,7 +2,14 @@ name: Deploy test Worker
 
 on:
   push:
-    branches: [feature/mobile-control-center]
+    branches: [feature/autonomous-project-hub]
+    paths:
+      - ".github/workflows/deploy-test.yml"
+      - "src/**"
+      - "migrations/**"
+      - "wrangler.test.jsonc"
+      - "package.json"
+      - "pnpm-lock.yaml"
   workflow_dispatch:
 
 permissions:
