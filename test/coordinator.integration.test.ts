@@ -130,6 +130,16 @@ describe("Paperclip D1 and Hermes integration", () => {
         status: "running",
         assigned_agent_id: workerPayload.agent.id
       });
+      // A completed plan must keep the parent lease alive while its worker child is still pending.
+      await env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+10 seconds') WHERE id = ? AND status = 'running'"
+      ).bind(taskId).run();
+      await runCron();
+      const parentLease = await env.DB.prepare(
+        "SELECT CAST((julianday(lease_expires_at) - julianday('now')) * 86400 AS INTEGER) AS lease_seconds FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ lease_seconds: number }>();
+      expect(parentLease?.lease_seconds).toBeGreaterThan(240);
+
       const prematureSuccess = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'succeeded'"
       ).bind(taskId).first<{ total: number }>();
