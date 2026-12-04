@@ -1,6 +1,11 @@
 name: Paperclip Read-only Worker Executor
 
 on:
+  push:
+    branches:
+      - feature/autonomous-project-hub
+    paths:
+      - .github/workflows/paperclip-worker.yml
   workflow_dispatch:
 
 permissions:
