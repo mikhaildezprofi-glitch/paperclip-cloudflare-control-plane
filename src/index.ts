@@ -518,23 +518,37 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         if (!organizationId || !title || title.length > 200 || description.length > 10000 || !Number.isInteger(priority) || priority < 1 || priority > 5) {
           return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_task_input" } }, 400);
         }
+        const key = mcpIdempotencyKey(request);
+        if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
+        const org = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(organizationId).first();
+        if (!org) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
         const taskId = makeId();
-        const created = await env.DB.batch([
-          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, id, ?, ?, ? FROM organizations WHERE id = ?").bind(taskId, title, description, priority, organizationId),
-          env.DB.prepare("INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Задача создана через MCP' FROM tasks WHERE id = ?").bind(makeId(), taskId)
-        ]);
-        if ((created[0]?.meta?.changes ?? 0) !== 1) {
-          return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
-        }
-        data = { task: { id: taskId, organization_id: organizationId, title, description, priority, status: "queued" } };
+        const taskData = { task: { id: taskId, organization_id: organizationId, title, description, priority, status: "queued" } };
+        const outcome = await executeMcpIdempotent(env, name, key, await sha256Hex(JSON.stringify([organizationId, title, description, priority])), taskData,
+          claimId => [
+            env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, id, ?, ?, ? FROM organizations WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)").bind(taskId, organizationId, title, description, priority, organizationId, name, key, claimId),
+            env.DB.prepare("INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Задача создана через MCP' FROM tasks WHERE id = ?").bind(makeId(), taskId)
+          ],
+          "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
+        if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
+        data = outcome.data;
       } else if (name === "paperclip_create_chat_thread") {
         const org = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         const title = typeof args.title === "string" ? args.title.trim().slice(0, 200) : "ChatGPT";
         if (!org) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "organization_id_required" } }, 400);
+        const key = mcpIdempotencyKey(request);
+        if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
+        const organization = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(org).first();
+        if (!organization) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
         const threadId = makeId();
-        const created = await env.DB.prepare("INSERT INTO assistant_threads (id, organization_id, title) SELECT ?, id, ? FROM organizations WHERE id = ?").bind(threadId, title || "ChatGPT", org).run();
-        if ((created.meta?.changes ?? 0) !== 1) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
-        data = { thread: { id: threadId, organization_id: org, title: title || "ChatGPT" } };
+        const threadData = { thread: { id: threadId, organization_id: org, title: title || "ChatGPT" } };
+        const outcome = await executeMcpIdempotent(env, name, key, await sha256Hex(JSON.stringify([org, title || "ChatGPT"])), threadData,
+          claimId => [
+            env.DB.prepare("INSERT INTO assistant_threads (id, organization_id, title) SELECT ?, id, ? FROM organizations WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)").bind(threadId, org, title || "ChatGPT", org, name, key, claimId)
+          ],
+          "SELECT 1 FROM assistant_threads WHERE id = ?", [threadId]);
+        if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
+        data = outcome.data;
       } else if (name === "paperclip_send_chat_message") {
         const threadId = typeof args.thread_id === "string" ? args.thread_id : "";
         const content = typeof args.content === "string" ? args.content.trim() : "";
@@ -542,19 +556,25 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         if (!/^[0-9a-f-]{36}$/i.test(threadId) || !content || content.length > 10000 || priority < 1 || priority > 5) {
           return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_thread_content_or_priority" } }, 400);
         }
+        const key = mcpIdempotencyKey(request);
+        if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
         const thread = await env.DB.prepare("SELECT id, organization_id FROM assistant_threads WHERE id = ?").bind(threadId).first<{ id: string; organization_id: string }>();
         if (!thread) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "thread_not_found" } }, 404);
         const taskId = makeId();
         const title = (content.split(/\\r?\\n/).map(line => line.trim()).find(Boolean) || "Задача из чата").slice(0, 200);
         const userId = makeId(), assistantId = makeId();
-        await env.DB.batch([
-          env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) VALUES (?, ?, ?, ?, ?)").bind(taskId, thread.organization_id, title, content, priority),
-          env.DB.prepare("INSERT INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'created', 'Задача создана из MCP-чата')").bind(makeId(), taskId),
-          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'user', ?, ?)").bind(userId, thread.id, content, taskId),
-          env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) VALUES (?, ?, 'assistant', ?, ?)").bind(assistantId, thread.id, "Запрос принят и поставлен в очередь Paperclip.", taskId),
-          env.DB.prepare("UPDATE assistant_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").bind(thread.id)
-        ]);
-        data = { thread_id: thread.id, task: { id: taskId, title, status: "queued" } };
+        const messageData = { thread_id: thread.id, task: { id: taskId, title, status: "queued" } };
+        const outcome = await executeMcpIdempotent(env, name, key, await sha256Hex(JSON.stringify([threadId, content, priority])), messageData,
+          claimId => [
+            env.DB.prepare("INSERT INTO tasks (id, organization_id, title, description, priority) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM assistant_threads WHERE id = ?) AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)").bind(taskId, thread.organization_id, title, content, priority, thread.id, name, key, claimId),
+            env.DB.prepare("INSERT INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'created', 'Задача создана из MCP-чата' FROM tasks WHERE id = ?").bind(makeId(), taskId),
+            env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) SELECT ?, ?, 'user', ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(userId, thread.id, content, taskId, taskId),
+            env.DB.prepare("INSERT INTO assistant_messages (id, thread_id, role, content, task_id) SELECT ?, ?, 'assistant', ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(assistantId, thread.id, "Запрос принят и поставлен в очередь Paperclip.", taskId, taskId),
+            env.DB.prepare("UPDATE assistant_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(thread.id, taskId)
+          ],
+          "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
+        if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
+        data = outcome.data;
       } else if (name === "paperclip_get_task_result") {
         const taskId = typeof args.task_id === "string" ? args.task_id : "";
         const task = await env.DB.prepare("SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?").bind(taskId).first();
