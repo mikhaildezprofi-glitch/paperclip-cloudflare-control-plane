@@ -184,3 +184,35 @@
 - `package.json` закрепляет `pnpm@10.24.0`, но CI/deploy workflow пока используют `pnpm install --no-frozen-lockfile`.
 
 **Статус Этапа 1:** В РАБОТЕ. Следующие задачи: получить настоящий `pnpm-lock.yaml` в GitHub Actions, переключить CI/deploy install на frozen lockfile, прогнать CI на каноническом HEAD и проверить все migration/test suites. До этого этап не закрывать.
+
+
+## Этап 1 — итоговая приёмка (2026-12-05)
+
+**Статус: ЗАВЕРШЁН.**
+
+Выполнено:
+- Сгенерирован настоящий `pnpm-lock.yaml` через pnpm 10.24.0 в GitHub Actions; lockfile содержит 1 943 строки и зафиксирован в ветке.
+- Исправлена bootstrap-автоматизация: Git ранее не видел untracked lockfile через `git diff`; теперь файл сначала добавляется в index и корректно коммитится. Одноразовый bootstrap workflow после успешного создания lockfile удалён.
+- CI и test deployment переведены с `pnpm install --no-frozen-lockfile` на `pnpm install --frozen-lockfile`.
+- CI успешно прошёл на актуальной реализации: frozen install, deploy guard и `pnpm run check`; Vitest: 36/36 тестов, 3/3 test files, включая worker, Hermes и coordinator integration suites.
+- Отдельный test deployment из канонической ветки успешно прошёл frozen install, check/deploy guard, применение test D1 migrations и deploy test Worker (run #4, ID `47428892459`).
+- После проверки trigger test deploy возвращён к исходной ограниченной ветке `feature/mobile-control-center`; текущая рабочая ветка не будет автоматически деплоиться при каждом следующем push.
+- Повторный GET `/health` тестового Worker вернул `status=ok`, `environment=test`.
+- Документация о фактических MCP tools, deploy и migrations синхронизирована с наблюдаемым состоянием.
+
+**Ключевые доказательства:**
+- Lockfile commit: `2b5e5d6e86d3dbef488354011b37e64f7914ff2e`.
+- Frozen-lockfile CI после bootstrap: run #394 (`47428892441`) — success; тесты 36/36.
+- Test deployment: run #4 (`47428892459`) — success.
+- Последующий CI на branch-trigger cleanup commit `45093cd4230d20debc7bdcbee829685c90b263ca`: run #395 (`47428999864`), все основные шаги завершились success; завершающая cleanup стадия проверяется отдельно.
+
+## Этап 2 — подготовка к интеграции Hermes (следующий)
+
+Начать только после финального CI завершения на commit `45093cd...`. Следующие безопасные задачи:
+1. Проверить полный Worker MCP contract и точные схемы шести tools по исходному коду и тестам.
+2. Проверить endpoint routing, Bearer auth, JSON-RPC initialize, notifications/initialized, tools/list, tools/call, ошибки и таймауты.
+3. Создать безопасный read-only preflight сценарий, который проверяет наличие настроенных runtime secrets только косвенно (по ответу endpoint), не читает и не раскрывает их значения.
+4. Проверить Hermes endpoint configuration и MCP compatibility; при отсутствии credentials оставить интеграцию явно unconfigured, не подставлять вымышленные адреса/ключи.
+5. Добавить contract tests и безопасный end-to-end тест через test Worker, не создавая реальных пользовательских задач до подтверждения auth и scopes.
+
+Этап 2 не должен менять Cloudflare runtime secrets, production resources или подключать платный model provider.
