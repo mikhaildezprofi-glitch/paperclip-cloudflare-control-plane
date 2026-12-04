@@ -18,7 +18,7 @@ jobs:
         run: |
           corepack enable
           corepack prepare pnpm@10.24.0 --activate
-      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       - name: Verify deploy guard rejects placeholder resources
         run: |
           node scripts/predeploy-check.mjs wrangler.test.jsonc
