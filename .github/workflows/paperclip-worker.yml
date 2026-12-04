@@ -1,0 +1,38 @@
+name: Paperclip Read-only Worker Executor
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paperclip-readonly-worker
+  cancel-in-progress: false
+
+jobs:
+  repo-check:
+    if: github.ref == 'refs/heads/feature/autonomous-project-hub'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout allowlisted feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/autonomous-project-hub
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.24.0 --activate
+      - name: Execute one assigned read-only task
+        env:
+          PAPERCLIP_API_BASE_URL: https://paperclip-cloudflare-control-plane-test.holy-sound-de98.workers.dev
+          PAPERCLIP_AGENT_TOKEN: ${{ secrets.PAPERCLIP_AGENT_TOKEN }}
+          PAPERCLIP_EXECUTOR_REPOSITORY: mikhaildezprofi-glitch/paperclip-cloudflare-control-plane
+          PAPERCLIP_EXECUTOR_REF: feature/autonomous-project-hub
+        run: node scripts/worker-executor.mjs
