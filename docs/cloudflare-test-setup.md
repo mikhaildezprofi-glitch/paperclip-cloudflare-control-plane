@@ -13,30 +13,20 @@
 
 Не переносите эти ID в **wrangler.jsonc** и не заменяйте ими ресурсы других проектов.
 
-## 2. Как будет выполняться безопасное развёртывание
+## 2. Фактическая схема безопасного развёртывания
 
-Для работы без локального компьютера используем Cloudflare Workers Builds с GitHub. Официальные инструкции:
+В текущей реализации используется GitHub Actions workflow `.github/workflows/deploy-test.yml`, а не подтверждённая настройка Cloudflare Workers Builds.
 
-- https://developers.cloudflare.com/workers/ci-cd/builds/
-- https://developers.cloudflare.com/workers/ci-cd/builds/configuration/
-
-Параметры проекта:
-
-| Настройка | Значение |
+| Настройка | Наблюдаемое значение |
 |---|---|
 | Worker name | paperclip-cloudflare-control-plane-test |
 | Repository | mikhaildezprofi-glitch/paperclip-cloudflare-control-plane |
-| Production branch | feature/cloudflare-control-plane-foundation |
-| Root directory | корень репозитория (/) |
-| Build command | оставить пустым |
-| Deploy command | pnpm run deploy |
-| Preview builds | отключить |
+| Автоматический push trigger | feature/mobile-control-center |
+| Ручной запуск | workflow_dispatch |
+| Config | wrangler.test.jsonc |
+| Environment | paperclip-test |
 
-**Критически важно:** production branch в Workers Builds здесь означает только ветку, которую Cloudflare Builds автоматически разворачивает для этого отдельного тестового Worker. Это не GitHub main и не production-среда других проектов. Не подключайте к этому Worker ветку main.
-
-Не подключайте Workers Builds и не нажимайте Save and Deploy до отдельного подтверждения. После подключения каждый push в указанную ветку может автоматически запускать deploy.
-
-Workers Builds автоматически создаёт свой токен развёртывания Cloudflare; отдельный Cloudflare API token в GitHub Secrets добавлять не нужно.
+Успешный GitHub Actions run #3 (`47396028219`) подтвердил прохождение проверок, применение тестовых удалённых D1 migrations и deploy Worker. Не подключайте `main` и не меняйте branch trigger без отдельной проверки. Ветка `feature/autonomous-project-hub` пока не является автоматической целью этого workflow.
 
 ## 3. Что делает команда deploy
 
@@ -66,16 +56,22 @@ Guard запрещает неподходящее имя Worker, не-test ок�
 
 До добавления секрета все административные **/api/** маршруты закрыты. Не отправляй токен в чат и не сохраняй его в GitHub.
 
-## 5. Проверка после развёртывания
+## 5. Наблюдаемые smoke checks
 
-Cloudflare покажет workers.dev URL тестового Worker. Проверки:
+Тестовый Worker URL: `https://paperclip-cloudflare-control-plane-test.holy-sound-de98.workers.dev`.
 
-- GET /health должен вернуть status: ok и environment: test.
-- GET /api/organizations без Bearer token должен вернуть отказ авторизации.
-- После установки HUB_ADMIN_TOKEN панель должна подключаться к API с этим токеном.
-- В D1 должны быть применены все миграции с 0001 по 0009.
+Проверено:
+- GET `/health` → `status=ok`, `environment=test`.
+- GET `/api/organizations` без Bearer token → HTTP 401, административный API закрыт.
+- GET `/mcp` → HTTP 405, ожидаемо: MCP принимает только POST.
+- GitHub Actions deploy-test run #3 завершился успешно после применения удалённых тестовых D1 migrations.
 
-Не регистрируй реальные рабочие агенты и не передавай реальные задачи в тестовое окружение.
+Не проверено:
+- Наличие runtime secrets `HUB_ADMIN_TOKEN` и `PAPERCLIP_ASSISTANT_TOKEN`.
+- Авторизованная работа панели и MCP handshake.
+- Реальный Hermes endpoint/preflight.
+
+Не регистрируй реальные рабочие агенты и не передавай реальные задачи в тестовое окружение до проверки авторизации и изоляции.
 
 ## Границы безопасности
 
