@@ -308,30 +308,85 @@ describe("Worker routes", () => {
     expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title"]);
   });
 
-  it("creates a queued task through the MCP task tool", async () => {
-    let batchCalls = 0;
-    const boundStatements: Array<{ sql: string; values: unknown[] }> = [];
+  it("creates an MCP task once and replays the same result for duplicate idempotency keys", async () => {
+    const records = new Map<string, { request_hash: string; claim_id: string; response_json: string | null }>();
+    let taskInserts = 0;
     const db = {
-      prepare: (sql: string) => ({ bind: (...values: unknown[]) => { boundStatements.push({ sql, values }); return { sql, values }; } }),
-      batch: async (_statements: unknown[]) => {
-        batchCalls += 1;
-        return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
+      prepare: (sql: string) => ({
+        sql, values: [] as unknown[],
+        bind(...values: unknown[]) {
+          const statement = this;
+          statement.values = values;
+          return {
+            ...statement,
+            first: async () => {
+              if (sql.includes("FROM organizations WHERE id = ?")) return { id: "org-test" };
+              if (sql.includes("FROM mcp_idempotency")) return records.get(String(values[0]) + ":" + String(values[1])) ?? null;
+              return null;
+            },
+            run: async () => ({ meta: { changes: 1 } })
+          };
+        }
+      }),
+      batch: async (statements: Array<{ sql: string; values: unknown[] }>) => {
+        const reserve = statements[0];
+        const recordKey = String(reserve.values[0]) + ":" + String(reserve.values[1]);
+        if (!records.has(recordKey)) records.set(recordKey, {
+          request_hash: String(reserve.values[2]), claim_id: String(reserve.values[3]), response_json: null
+        });
+        const record = records.get(recordKey)!;
+        const taskInsert = statements.find(statement => statement.sql.includes("INSERT INTO tasks"));
+        if (taskInsert && record.claim_id === String(taskInsert.values[8])) taskInserts += 1;
+        const finalize = statements[statements.length - 1];
+        if (record.claim_id === String(finalize.values[3]) && taskInserts > 0) record.response_json = String(finalize.values[0]);
+        return statements.map(() => ({ meta: { changes: 1 } }));
       }
     } as unknown as D1Database;
-    const response = await worker.fetch(new Request("https://example.test/mcp", {
+
+    const invoke = (requestId: number, title: string) => worker.fetch(new Request("https://example.test/mcp", {
       method: "POST",
-      headers: { authorization: "Bearer mcp-test-secret" },
+      headers: { authorization: "Bearer mcp-test-secret", "idempotency-key": "task-create-001", "content-type": "application/json" },
       body: JSON.stringify({
-        jsonrpc: "2.0", id: 3, method: "tools/call",
-        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title: "MCP E2E smoke test", description: "One controlled test task", priority: 2 } }
+        jsonrpc: "2.0", id: requestId, method: "tools/call",
+        params: { name: "paperclip_create_task", arguments: { organization_id: "org-test", title, description: "One controlled test task", priority: 2 } }
       })
     }), { ...env, DB: db, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
-    const payload = await response.json() as { result: { content: Array<{ text: string }> } };
-    const result = JSON.parse(payload.result.content[0].text) as { task: { organization_id: string; title: string; description: string; priority: number; status: string } };
-    expect(response.status).toBe(200);
-    expect(batchCalls).toBe(1);
-    expect(boundStatements[0].values).toEqual([result.task && expect.any(String), "MCP E2E smoke test", "One controlled test task", 2, "org-test"]);
-    expect(result.task).toMatchObject({ organization_id: "org-test", title: "MCP E2E smoke test", description: "One controlled test task", priority: 2, status: "queued" });
+
+    const first = await invoke(3, "MCP E2E smoke test");
+    const firstPayload = await first.json() as { id: number; result: { content: Array<{ text: string }> } };
+    const firstData = JSON.parse(firstPayload.result.content[0].text) as { task: { id: string; title: string } };
+    expect(first.status).toBe(200);
+    expect(firstPayload.id).toBe(3);
+
+    const replay = await invoke(4, "MCP E2E smoke test");
+    const replayPayload = await replay.json() as { id: number; result: { content: Array<{ text: string }> } };
+    const replayData = JSON.parse(replayPayload.result.content[0].text) as { task: { id: string; title: string } };
+    expect(replay.status).toBe(200);
+    expect(replayPayload.id).toBe(4);
+    expect(replayData.task.id).toBe(firstData.task.id);
+    expect(taskInserts).toBe(1);
+
+    const conflict = await invoke(5, "Different payload");
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: { message: "idempotency_key_reused_with_different_payload" } });
+    expect(taskInserts).toBe(1);
+  });
+
+  it("requires idempotency keys for MCP write tools", async () => {
+    const configuredEnv = { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" };
+    for (const [name, argumentsValue] of [
+      ["paperclip_create_task", { organization_id: "org-test", title: "Task" }],
+      ["paperclip_create_chat_thread", { organization_id: "org-test" }],
+      ["paperclip_send_chat_message", { thread_id: "00000000-0000-4000-8000-000000000001", content: "Hello" }]
+    ] as const) {
+      const response = await worker.fetch(new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer mcp-test-secret", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: argumentsValue } })
+      }), configuredEnv);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { message: "valid_idempotency_key_required" } });
+    }
   });
 
   it("rejects invalid MCP task input before touching D1", async () => {
