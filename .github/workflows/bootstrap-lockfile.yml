@@ -1,0 +1,50 @@
+name: Bootstrap pnpm lockfile
+
+on:
+  push:
+    branches: [feature/autonomous-project-hub]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paperclip-lockfile-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  generate-lockfile:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Activate pinned pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.24.0 --activate
+      - name: Generate lockfile when absent
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            echo "pnpm-lock.yaml already exists; nothing to bootstrap."
+            exit 0
+          fi
+          pnpm install --lockfile-only
+      - name: Commit generated lockfile
+        run: |
+          if [ ! -f pnpm-lock.yaml ]; then
+            echo "Lockfile generation did not produce pnpm-lock.yaml" >&2
+            exit 1
+          fi
+          if git diff --quiet -- pnpm-lock.yaml; then
+            echo "No lockfile changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pnpm-lock.yaml
+          git commit -m "build: bootstrap pnpm lockfile"
+          git push origin "HEAD:${{ github.ref_name }}"
