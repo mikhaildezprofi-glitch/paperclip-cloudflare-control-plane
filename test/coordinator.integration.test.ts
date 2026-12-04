@@ -1060,7 +1060,16 @@ describe("Paperclip D1 and Hermes integration", () => {
       const child = await env.DB.prepare(
         "SELECT id, title, description, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
       ).bind(taskId).first<{ id: string; title: string; description: string; status: string; assigned_agent_id: string }>();
-      expect(rootBeforeExecution?.status).toBe("running");
+      const debugEvents = await env.DB.prepare(
+        "SELECT event_type, message FROM task_events WHERE task_id = ? ORDER BY created_at ASC"
+      ).bind(taskId).all<{ event_type: string; message: string }>();
+      const debugRuns = await env.DB.prepare(
+        "SELECT phase, status, last_error, output_text FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC"
+      ).bind(taskId).all<{ phase: string; status: string; last_error: string | null; output_text: string | null }>();
+      expect(rootBeforeExecution?.status, JSON.stringify({
+        events: debugEvents.results,
+        runs: debugRuns.results
+      })).toBe("running");
       expect(child).toMatchObject({
         title: "Исполнение: Empty plan execution regression",
         description: "Выполнить проверяемую smoke-проверку и вернуть фактический результат.",
