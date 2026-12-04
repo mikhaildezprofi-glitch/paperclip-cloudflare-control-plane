@@ -286,14 +286,18 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   }
 
   const queued = await env.DB.prepare(
-    "SELECT id, organization_id, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND (task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
-  ).bind(coordinatorReady ? 1 : 0).all<{ id: string; organization_id: string; task_depth: number }>();
+    "SELECT id, organization_id, title, task_depth FROM tasks WHERE status = 'queued' AND assigned_agent_id IS NULL AND (task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running')) ORDER BY priority ASC, created_at ASC LIMIT 10"
+  ).bind(coordinatorReady ? 1 : 0).all<{ id: string; organization_id: string; title: string; task_depth: number }>();
 
   let assigned = 0;
   for (const task of queued.results ?? []) {
-    const agent = await env.DB.prepare(
-      "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' AND role = ? ORDER BY created_at ASC LIMIT 1"
-    ).bind(task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").first<{ id: string }>();
+    const agent = task.title.startsWith("[repo-check]")
+      ? await env.DB.prepare(
+        "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' AND role = 'worker' AND provider = 'github-actions' ORDER BY created_at ASC LIMIT 1"
+      ).bind(task.organization_id).first<{ id: string }>()
+      : await env.DB.prepare(
+        "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' AND role = ? ORDER BY created_at ASC LIMIT 1"
+      ).bind(task.organization_id, task.task_depth === 0 ? "coordinator" : "worker").first<{ id: string }>();
     if (!agent) continue;
 
     const claimToken = makeId();
