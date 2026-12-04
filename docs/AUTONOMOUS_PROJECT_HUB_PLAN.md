@@ -132,3 +132,26 @@
 ## Следующее действие
 
 Продолжить Этап 0: проверить CI именно на HEAD `163f7a...`, inspect MCP integration doc and current Worker MCP routes, inspect test deploy workflow and its guardrails. Не сливать PR #1 автоматически, не выполнять production deploy, удалённые миграции или изменение секретов.
+
+
+## Этап 0 — результаты дополнительной проверки (2026-12-05)
+
+**Подтверждено:**
+- CI для baseline SHA `163f7a210786a8801d1e6f844f3d49313eee5ac9`: run `47427934761`, job `checks`, conclusion `success`; шаги установки, deploy guard placeholder rejection и `pnpm run check` завершились успешно.
+- Test deployment для этого же baseline: run `47396028219`, job `deploy-test`, conclusion `success`; шаги `pnpm run check`, применение удалённых D1 migrations к тестовой БД и deploy test Worker завершились успешно.
+- Живой GET `/health` тестового Worker вернул `{"status":"ok","service":"paperclip-cloudflare-control-plane","environment":"test"}`.
+- Текущий Worker source содержит `POST /mcp`, JSON-RPC protocol `2025-03-26`, Bearer auth через `PAPERCLIP_ASSISTANT_TOKEN` и шесть tools: `paperclip_list_organizations`, `paperclip_list_tasks`, `paperclip_create_task`, `paperclip_create_chat_thread`, `paperclip_send_chat_message`, `paperclip_get_task_result`.
+- `wrangler.test.jsonc` использует отдельные тестовые D1/KV bindings и `APP_ENV=test`; секреты в файле не заданы.
+- Worker code подтверждает, что отсутствие `PAPERCLIP_ASSISTANT_TOKEN` приводит к отказу MCP (503), а отсутствие admin token закрывает административные API. Сам факт наличия/отсутствия runtime secrets этим чтением не установлен.
+
+**Обнаружены расхождения документации:**
+- `docs/chatgpt-mcp-integration.md` перечисляет пять tools и не включает уже присутствующий `paperclip_create_task`.
+- `docs/cloudflare-test-setup.md` и `docs/hermes-agent-protocol.md` содержат устаревшие утверждения, что Worker не развёрнут и миграции не применялись. Фактический GitHub Actions deploy run выше показывает успешное применение тестовых миграций и deploy.
+- В `docs/cloudflare-test-setup.md` описан старый branch deployment target; workflow `.github/workflows/deploy-test.yml` в текущей ветке запускает test deploy при push в `feature/mobile-control-center`. Конфигурацию Workers Builds нельзя считать подтверждённой только по документации.
+
+**Остаётся неизвестным:**
+- Установлены ли runtime secrets `HUB_ADMIN_TOKEN`, `PAPERCLIP_ASSISTANT_TOKEN`, `HERMES_API_URL`, `HERMES_API_KEY`.
+- Реальный Hermes endpoint и MCP handshake через подключённый клиент ещё не проверены.
+- Точный CI на SHA `163f7a...` подтверждён; для нового plan commit в ветке `feature/autonomous-project-hub` будет отдельный CI.
+
+**Статус Этапа 0:** частично выполнен, baseline зафиксирован. Перед закрытием этапа нужно сверить runtime secrets и выполнить безопасный MCP preflight. Production не затрагивался. Следующий этап пока не начинать.
