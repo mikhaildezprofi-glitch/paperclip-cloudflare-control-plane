@@ -359,3 +359,41 @@ Cloudflare API подтвердил наличие четырёх secret binding
 CI run `47445142053` — success.
 
 **Статус Stage 2:** executor runtime реализован, но E2E ещё НЕ пройден. Остались provisioning отдельного worker-agent и сохранение его token в GitHub Actions secret `PAPERCLIP_AGENT_TOKEN`, затем запуск новой задачи `[repo-check]` и проверка D1 terminal event/result. Не использовать admin, MCP или Hermes token вместо agent token. Не считать ручной workflow запуском успешного E2E без подтверждения реального claim и выполнения команд.
+
+
+## Этап 2 — итоговая приёмка реального E2E (2026-12-05)
+
+**Статус: PASS для credentialed MCP, Hermes preflight и create → plan → claim → execute → complete.**
+
+### Фактические runtime-доказательства
+
+- Desktop Commander снова подключён к S23 FE. Hermes Gateway/API Server запущен в Termux; локальный `/health` вернул HTTP 200.
+- Cloudflare Quick Tunnel восстановлен. Внешний Hermes `/health` вернул HTTP 200; неавторизованные `/v1/capabilities` и `/v1/toolsets` вернули HTTP 401, то есть Bearer-защита активна.
+- В test Worker обновлён только secret binding `HERMES_API_URL` на временный Quick Tunnel. `HERMES_API_KEY`, MCP token, admin token и GitHub Actions secret не читались и не менялись.
+- Планировщик назначил root task координатору только после успешного Hermes preflight. Hermes MCP client `hermes mcp test paperclip` успешно обнаружил семь tools.
+- Hermes создал одну проверяемую подзадачу `[repo-check] Запуск и проверка GitHub Worker`. Plan run: `run_c780db396f174db983ead946a71385ac`.
+- Первоначальная маршрутизация выбрала старого external worker. Исправлено: задачи с префиксом `[repo-check]` назначаются только агенту с provider `github-actions`; добавлен regression test. Истёкшая lease была безопасно восстановлена планировщиком, после чего задача назначена `Paperclip GitHub Worker`.
+- Исправлено продление lease родительской coordinator-задачи, пока выполняются дочерние задачи; добавлен regression test на короткую искусственную lease.
+- Отдельный GitHub Actions run `47450292645`, job `repo-check`, завершился success. Executor фактически выполнил:
+  - `git rev-parse HEAD` — exit code 0;
+  - `pnpm install --frozen-lockfile` — exit code 0;
+  - `pnpm run check` — exit code 0.
+- В результате `pnpm run check`: 3 test files passed, 42/42 tests passed. CI run `47450292500` — success. Test Worker deployment run `47450046293` — success.
+- Worker result записан в D1 как terminal `succeeded`; coordinator summary run `run_90cc4b7c8b514826b9f63c721c6a6541` завершён; исходная root task `54b9f271-7485-4c55-aa53-3bfc4d92740b` также имеет статус `succeeded`. Это подтверждает полный цикл с реальным GitHub Runner, а не пустой план или фиктивный completion.
+
+### Ограничения, не скрывать
+
+- В логах `pnpm run check` есть два нефатальных Workerd DNS сообщения `Network connection failed`; команда завершилась с exit code 0, все 42 теста прошли. Их источник остаётся отдельным пунктом observability/test-harness cleanup.
+- GitHub Worker workflow пока просыпается по push-изменению собственного workflow-файла или через workflow_dispatch. Для этого E2E был создан безвредный comment-only trigger commit `a3374059a21480df7c32692c9c1df3a82fba2442`. Автоматический вызов GitHub workflow непосредственно после assignment ещё не реализован.
+- Quick Tunnel временный и зависит от работающего Android/Termux. Это подтверждает тестовую интеграцию, но не постоянную доступность Hermes. Для эксплуатации без телефона нужен отдельный постоянно доступный бесплатный runtime либо другой разрешённый hosting.
+- `main`, production Worker, production D1 и production secrets не изменялись. Не выполнялись merge, production deploy или платные операции.
+
+### Исправления и проверки
+
+- `d37f8847302d27475d444530cbcd5c8e8514d154` — маршрутизация `[repo-check]` к GitHub Actions provider.
+- `4ceacf49e772e2208569de6b7e0c0fd6736d6e45` — routing regression test; CI `47449972864` success.
+- `858d61b1961702274b9f8822b30465ba6fd058a8` — продление coordinator lease при незавершённых child tasks; test deployment `47450046293` success.
+- `6bcb99007f6549248ba7ddd9bc56db61fa3feb0f` — lease regression test; CI `47450046306` success.
+- `a3374059a21480df7c32692c9c1df3a82fba2442` — безопасный one-shot trigger для назначенной задачи; Worker run `47450292645` success; CI `47450292500` success.
+
+**Решение:** критерии Этапа 2 выполнены. Перейти к Этапу 3 — durable workflow engine: fault-injection для lease expiry/recovery, retries, cancellation, pause/resume, concurrency и fairness. Автоматический GitHub workflow wake-up и постоянный Hermes hosting остаются явно зарегистрированными эксплуатационными ограничениями, не выдавать их за решённые.
