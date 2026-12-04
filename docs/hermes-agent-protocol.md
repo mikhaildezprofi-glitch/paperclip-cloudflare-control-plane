@@ -134,6 +134,6 @@ Restart/reload Hermes after changing this setting, then run the preflight. Do no
 - The Worker-side bridge is implemented, but Hermes itself must be hosted separately and made reachable over authenticated HTTPS. This repository does not install or launch Hermes.
 - Worker agents still need to run separately and poll `/agent/task`; they report completion through `/agent/tasks/:id/complete`.
 - Gemini/Groq provider routing and their free-quota accounting are not yet integrated; the bridge uses the model configured inside the Hermes service.
-- Apply D1 migrations in order: `0001` through `0009`. The test deployment workflow applies migrations from `wrangler.test.jsonc` before deploying the test Worker.
+- Apply D1 migrations in order: `0001` through `0010`. The test deployment workflow applies migrations from `wrangler.test.jsonc` before deploying the test Worker.
 - GitHub Actions deploy-test run #3 (`47396028219`) completed successfully, including remote test D1 migration application and test Worker deployment. The live `/health` endpoint reports `environment=test`.
 - The Hermes service itself is external and its endpoint/runtime secrets are not verified by the Worker deployment. Do not set `HERMES_API_URL` or `HERMES_API_KEY` until the HTTPS endpoint and safe-tool preflight have been tested.
