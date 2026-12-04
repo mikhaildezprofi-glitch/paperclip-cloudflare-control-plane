@@ -977,6 +977,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     }
   }, 20000);
 
+  // CI branch: validate the empty-plan regression against the hosted Workers runtime.
   it("dispatches an execution child when Hermes returns an empty plan", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
