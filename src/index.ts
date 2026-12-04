@@ -121,7 +121,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   if (!agent) return json({ error: "agent_unauthorized" }, 401);
 
   if (request.method === "POST" && url.pathname === "/agent/heartbeat") {
-    await env.DB.batch([
+    const heartbeatResults = await env.DB.batch([
       env.DB.prepare(
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
       ).bind(agent.id),
@@ -129,7 +129,11 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
         "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
       ).bind(agent.id)
     ]);
-    return json({ alive: true, agent_id: agent.id });
+    return json({
+      alive: true,
+      agent_id: agent.id,
+      task_active: (heartbeatResults[1]?.meta?.changes ?? 0) > 0
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/agent/task") {
