@@ -459,8 +459,11 @@ async function executeMcpIdempotent(
   return { kind: "error", status: 409, message: "idempotency_request_in_progress" };
 }
 
-function mcpIdempotencyKey(request: Request): string | null {
-  const key = request.headers.get("idempotency-key")?.trim() ?? "";
+function mcpIdempotencyKey(request: Request, args: JsonRecord): string | null {
+  const headerKey = request.headers.get("idempotency-key")?.trim() ?? "";
+  const argumentKey = typeof args.idempotency_key === "string" ? args.idempotency_key.trim() : "";
+  if (headerKey && argumentKey && headerKey !== argumentKey) return null;
+  const key = argumentKey || headerKey;
   return /^[A-Za-z0-9._:-]{8,128}$/.test(key) ? key : null;
 }
 
@@ -489,9 +492,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       result: { tools: [
         { name: "paperclip_list_organizations", description: "List organizations available in Paperclip.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
         { name: "paperclip_list_tasks", description: "List recent Paperclip tasks and their current statuses.", inputSchema: { type: "object", properties: { organization_id: { type: "string" } }, additionalProperties: false } },
-        { name: "paperclip_create_task", description: "Create one queued task in an existing Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1, maxLength: 200 }, description: { type: "string", maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 } }, required: ["organization_id", "title"], additionalProperties: false } },
-        { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 } }, required: ["organization_id"], additionalProperties: false } },
-        { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 } }, required: ["thread_id", "content"], additionalProperties: false } },
+        { name: "paperclip_create_task", description: "Create one queued task in an existing Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string", minLength: 1 }, title: { type: "string", minLength: 1, maxLength: 200 }, description: { type: "string", maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "title", "idempotency_key"], additionalProperties: false } },
+        { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
+        { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["thread_id", "content", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } }
       ]}
     });
@@ -518,7 +521,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         if (!organizationId || !title || title.length > 200 || description.length > 10000 || !Number.isInteger(priority) || priority < 1 || priority > 5) {
           return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "invalid_task_input" } }, 400);
         }
-        const key = mcpIdempotencyKey(request);
+        const key = mcpIdempotencyKey(request, args);
         if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
         const org = await env.DB.prepare("SELECT id FROM organizations WHERE id = ?").bind(organizationId).first();
         if (!org) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
