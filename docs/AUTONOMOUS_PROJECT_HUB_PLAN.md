@@ -274,3 +274,26 @@ Cloudflare API подтвердил наличие четырёх secret binding
 - Реальный Hermes preflight и run admission не подтверждены. Наличие secret bindings не равно корректности endpoint/key.
 
 **Решение:** Этап 2 остаётся В РАБОТЕ. Следующая инженерная задача — спроектировать и реализовать durable idempotency для всех MCP write tools на изолированной feature-ветке, затем добавить duplicate/replay/conflicting-payload tests и получить зелёный CI. Параллельно внешний credentialed handshake остаётся отдельным provisioning/runtime gate. Не менять secrets и не выполнять production действия.
+
+
+## Этап 2 — durable idempotency для MCP write tools (2026-12-05)
+
+**Реализация в `feature/autonomous-project-hub`:**
+- Добавлена миграция `0011_mcp_idempotency.sql`: D1 хранит tool-scoped ключ, SHA-256 хэш нормализованного payload, claim ID и сохранённый успешный результат.
+- Все три MCP write tools теперь требуют HTTP header `Idempotency-Key` длиной 8–128 символов из безопасного ASCII-набора.
+- Запись idempotency claim, side effect и сохранение результата выполняются одним D1 batch. Side effects привязаны к уникальному claim ID; конкурентный повтор не может выполнить операцию повторно.
+- Повтор с тем же ключом и payload возвращает прежний результат (при этом JSON-RPC response использует актуальный request ID). Повтор ключа с другим payload возвращает 409; незавершённый конкурентный запрос возвращает 409; отсутствующий/некорректный ключ — 400.
+- Обновлена инструкция ChatGPT MCP connector: описаны header и retry semantics.
+
+**Проверки:**
+- CI run `47432627532` на commit `f14324b8dda45ccf05eb66aa597b1235e30f6fba` — success.
+- Frozen install, predeploy guard, TypeScript и Vitest прошли.
+- Vitest: 40/40 tests, 3/3 test files passed; добавлены replay, duplicate suppression, conflicting-payload и required-header tests.
+- Integration suite применяет все 11 migrations и выполняет task → plan → worker → summary сценарий.
+
+**Ограничения:**
+- Тесты подтверждают кодовый контракт и replay semantics на mocks/integration D1, но миграция 0011 ещё не применена к удалённой тестовой D1 и новый Worker build ещё не развёрнут.
+- Повторная выдача сохранённого ответа не подтверждена реальным внешним MCP client.
+- Hermes credentials/preflight остаются неподтверждёнными; secret values не читались и не менялись.
+
+**Статус:** durable idempotency implementation + CI acceptance завершены на уровне feature branch. Этап 2 остаётся В РАБОТЕ до test deployment, credentialed MCP handshake и реального Hermes preflight. Следующий шаг — безопасный test-only deploy path для миграции 0011 и smoke checks; production не затрагивать.
