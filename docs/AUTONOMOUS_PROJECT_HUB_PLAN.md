@@ -166,3 +166,21 @@
 - **Найденные docs drift:** MCP integration doc перечисляет 5 tools вместо фактических 6; cloudflare-test-setup и Hermes protocol docs содержат устаревшие statements о неразвёрнутом Worker/неприменённых миграциях. Исправить документацию в Этапе 1.
 - **Текущий исполнительный HEAD:** плановая ветка `feature/autonomous-project-hub`; последний документный commit до этого обновления: `3cf08e1580667fe205df5f92618fb98ec86f48d1`. Main не изменялся.
 - **Следующая работа:** Этап 1 — зафиксировать зависимости lockfile, исправить docs drift, проверить все миграции/тесты на канонической ветке и получить CI evidence на её актуальном HEAD. Не делать production deploy и не сливать PR #1 автоматически.
+
+
+## Этап 1 — промежуточный прогресс (2026-12-05)
+
+**Выполнено в канонической ветке `feature/autonomous-project-hub`:**
+- Исправлен перечень MCP tools: документация теперь включает `paperclip_create_task` и шесть инструментов.
+- Уточнено, что test Worker уже развернут; credentialed MCP handshake и подключение ChatGPT пока не подтверждены.
+- Обновлена инструкция test deployment: фактический механизм — GitHub Actions `.github/workflows/deploy-test.yml`, автоматический push trigger настроен на `feature/mobile-control-center`, а не на текущую рабочую ветку.
+- Исправлены устаревшие утверждения о том, что Worker не развернут и удалённые тестовые миграции не применялись; подтверждённый test deploy run #3 указан в документации.
+- Документы не раскрывают и не предполагают значения runtime secrets.
+
+**Проверки/ограничения:**
+- Базовый commit `163f7a...` прошёл CI run #381 и test deploy run #3.
+- Новые commits документации в `feature/autonomous-project-hub` пока не имеют собственного CI run; проверка на новом HEAD обязательна.
+- В среде исполнения нет доступа к npm registry, поэтому локально сгенерировать pnpm lockfile не удалось. Не создавать lockfile вручную: он должен быть получен настоящим `pnpm install --lockfile-only` в GitHub Actions/CI.
+- `package.json` закрепляет `pnpm@10.24.0`, но CI/deploy workflow пока используют `pnpm install --no-frozen-lockfile`.
+
+**Статус Этапа 1:** В РАБОТЕ. Следующие задачи: получить настоящий `pnpm-lock.yaml` в GitHub Actions, переключить CI/deploy install на frozen lockfile, прогнать CI на каноническом HEAD и проверить все migration/test suites. До этого этап не закрывать.
