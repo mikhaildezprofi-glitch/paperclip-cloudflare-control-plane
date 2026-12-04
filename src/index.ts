@@ -1021,7 +1021,17 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       const childState = await env.DB.prepare(
         "SELECT COUNT(*) AS total, SUM(CASE WHEN status NOT IN ('succeeded', 'failed', 'cancelled') THEN 1 ELSE 0 END) AS pending FROM tasks WHERE parent_task_id = ?"
       ).bind(task.id).first<{ total: number; pending: number | null }>();
-      if ((childState?.pending ?? 0) > 0) continue;
+      if ((childState?.pending ?? 0) > 0) {
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+          ).bind(task.id, task.attempts),
+          env.DB.prepare(
+            "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
+          ).bind(task.assigned_agent_id)
+        ]);
+        continue;
+      }
       const summaryRun = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
       ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
