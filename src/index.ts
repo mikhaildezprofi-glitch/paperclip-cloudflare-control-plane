@@ -1015,8 +1015,14 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         return true;
       }
       const statements: D1PreparedStatement[] = [];
-      for (let index = 0; index < plan.subtasks.length; index += 1) {
-        const child = plan.subtasks[index];
+      // An empty plan means one worker should execute the original task, not that it is complete.
+      const executionSubtasks = plan.subtasks.length > 0 ? plan.subtasks : [{
+        title: "Исполнение: " + task.title.slice(0, 180),
+        description: task.description,
+        priority: task.priority
+      }];
+      for (let index = 0; index < executionSubtasks.length; index += 1) {
+        const child = executionSubtasks[index];
         const childId = makeId();
         const delegationKey = "hermes-plan-" + task.attempts + "-" + index;
         statements.push(env.DB.prepare(
