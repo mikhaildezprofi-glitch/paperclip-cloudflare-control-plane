@@ -320,3 +320,27 @@ Cloudflare API подтвердил наличие четырёх secret binding
 - Автономный executor, который запускает агента/выполняет GitHub workflow по принятой задаче, ещё не создан. Текущий Worker принимает/хранит/назначает задачи, но не завершает полный unattended project loop.
 
 **Статус:** idempotency code, CI, test D1 migration и test Worker deployment подтверждены. Этап 2 остаётся В РАБОТЕ до реального credentialed MCP handshake и Hermes preflight. После закрытия этих gates перейти к Этапу 3 — безопасный executor/runtime и восстановление задач.
+
+
+## Этап 2 — подтверждение Hermes и executor gap (2026-12-05)
+
+**Новые runtime-проверки:**
+- На S23 FE запущен Hermes API Server на localhost:8642; health endpoint отвечает HTTP 200.
+- Через временный Cloudflare Quick Tunnel выполнена внешняя проверка HTTPS маршрута к Hermes API. Без Bearer endpoints корректно отвечают HTTP 401.
+- В test Worker изменён только secret binding `HERMES_API_URL` на временный tunnel URL. Секрет `HERMES_API_KEY` не менялся; его значение не читалось.
+- Реальный MCP вызов `paperclip_check_hermes_preflight` вернул `ready=true`, `configured=true`, enabled toolsets: только `memory`. Hermes preflight считается пройденным.
+- Credentialed Hermes MCP client test `hermes mcp test paperclip` успешно подключился и обнаружил все семь tools. Корневая причина предыдущего сбоя SDK discovery была в несовместимой binary extension `cryptography` в managed venv; восстановлена совместимость без изменения репозитория.
+
+**Executor gap уточнён:**
+- Текущий Worker — control plane: он назначает задачи, выдаёт lease и принимает completion. Он не запускает worker runtime сам.
+- Историческая задача `9d17ed31-dd46-4568-b039-5484fb398006` не является валидным E2E доказательством: coordinator завершил её с нулём подзадач без наблюдаемого исполнения.
+- Добавлен контракт и безопасный runbook: `docs/WORKER_EXECUTOR_CONTRACT.md`. Первый рекомендуемый адаптер — read-only `repo-check`; произвольные shell-команды из task description запрещены.
+- Для реального E2E требуется отдельный worker agent token в secret store исполнителя и отдельный runtime. Токен ещё не provisioned; никакой credential в документацию не добавлялся.
+- Quick Tunnel является временным и зависит от доступности Android-устройства. Его нельзя считать постоянным hosting для Hermes.
+
+**Текущая приёмка Stage 2:**
+- Credentialed MCP handshake: PASS.
+- Hermes API HTTPS + Bearer preflight и безопасный toolset: PASS.
+- Safe create → claim → execute → complete через отдельный реальный worker runtime: NOT VERIFIED.
+
+**Статус Stage 2:** остаётся В РАБОТЕ. Следующая инженерная задача — реализовать первый read-only worker executor runtime и подключить его к test Worker через отдельный worker-agent credential. Не считать создание/назначение задачи фактическим исполнением. Production, `main` и production secrets не затрагивать.
