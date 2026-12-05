@@ -25,6 +25,7 @@ export interface Env {
   PAPERCLIP_ASSISTANT_TOKEN?: string;
   PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
   ENABLE_DURABLE_SCHEDULER?: string;
+  TEST_MIGRATIONS?: unknown;
   TASK_DISPATCH_QUEUE?: QueueBinding<TaskDispatchMessage>;
   TASK_DISPATCH_QUEUE_ENABLED?: string;
 }
