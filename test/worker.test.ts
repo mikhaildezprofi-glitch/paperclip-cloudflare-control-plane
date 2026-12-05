@@ -304,6 +304,7 @@ describe("Worker routes", () => {
       "paperclip_create_chat_thread",
       "paperclip_send_chat_message",
       "paperclip_get_task_result",
+      "paperclip_cancel_task",
       "paperclip_pause_organization",
       "paperclip_resume_organization",
       "paperclip_get_model_usage",
