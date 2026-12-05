@@ -95,3 +95,15 @@ This was an actual GitHub Runner execution, not a coordinator-only success:
 5. **Execution scope:** only the read-only `repo-check` profile is enabled. No autonomous repository edits, PR creation or deployment are permitted.
 
 **Acceptance:** the real test E2E claim → execute → complete path is verified. The broader system is not yet fully unattended until automatic GitHub dispatch and permanent Hermes hosting are solved.
+
+
+## 9. Administrative cancellation
+
+- Admins may cancel a task with `POST /api/tasks/:id/cancel` using the HUB admin bearer token.
+- Cancellation applies to the task and its descendants through the supported delegation depth (root, child, grandchild).
+- Active Hermes coordinator runs for the task tree are marked `cancelled`; their D1 run leases are cleared.
+- Task leases are cleared, terminal cancellation events are deduplicated, and only agents assigned within the cancelled task tree are returned to idle when they have no other running task.
+- A cancelled task is no longer heartbeat-active. The executor must stop when its next heartbeat reports `task_active: false`; late completion is rejected by the task state transition.
+- Repeated REST cancellation returns `already_cancelled: true`. Succeeded/failed tasks are not rewritten as cancelled.
+- MCP exposes the same operation as `paperclip_cancel_task`; it requires a valid idempotency key and persists the response for safe replay.
+- Cancellation does not guarantee that an already-started remote model request is interrupted at the provider. It prevents Paperclip from accepting late results and prevents subsequent executor heartbeats from renewing the lease.
