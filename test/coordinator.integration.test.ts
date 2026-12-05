@@ -1185,8 +1185,11 @@ describe("Paperclip D1 and Hermes integration", () => {
         console.log("CRON_RACE_ADMISSION_ENTERED");
 
         const secondCronContext = createExecutionContext();
+        console.log("CRON_RACE_SECOND_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), secondCronContext);
+        console.log("CRON_RACE_SECOND_SCHEDULED");
         await waitOnExecutionContext(secondCronContext);
+        console.log("CRON_RACE_SECOND_DONE");
 
         expect(concurrentAdmissionCount).toBe(1);
         const activeRunLease = await env.DB.prepare(
@@ -1195,8 +1198,10 @@ describe("Paperclip D1 and Hermes integration", () => {
         expect(activeRunLease?.lease_owner).toBeTruthy();
         expect(activeRunLease?.status).toBe("submitting");
 
+        console.log("CRON_RACE_RESOLVE_FIRST");
         resolveAdmission(Response.json({ run_id: "run_cronrace01", status: "started" }, { status: 202 }));
         await waitOnExecutionContext(firstCronContext);
+        console.log("CRON_RACE_FIRST_DONE");
 
         const committedCronRun = await env.DB.prepare(
           "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
