@@ -69,7 +69,7 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
       child.on("close", code => {
         clearTimeout(timeout);
         clearInterval(leaseWatch);
-        resolve({ command: [command, ...args], exit_code: timedOut ? 124 : (code ?? 1), output });
+        resolve({ command: [command, ...args], exit_code: timedOut ? 124 : (code ?? 1), timed_out: timedOut, output });
       });
     });
 
@@ -82,9 +82,19 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
       const commitSha = commit.output.trim().split(/\s+/).at(-1);
       if (!/^[a-f0-9]{40}$/i.test(commitSha)) throw new Error("commit_sha_invalid");
       const install = await runFixed("pnpm", ["install", "--frozen-lockfile"]);
-      if (install.exit_code !== 0) throw new Error("dependency_install_failed");
+      if (install.exit_code !== 0) {
+        const error = new Error("dependency_install_failed");
+        error.output = install.output;
+        error.timed_out = install.timed_out;
+        throw error;
+      }
       const checks = await runFixed("pnpm", ["run", "check"]);
-      if (checks.exit_code !== 0) throw new Error("repository_checks_failed");
+      if (checks.exit_code !== 0) {
+        const error = new Error("repository_checks_failed");
+        error.output = checks.output;
+        error.timed_out = checks.timed_out;
+        throw error;
+      }
       if (leaseLost) throw new Error("lease_lost");
       result = { status: "succeeded", summary: JSON.stringify({
         profile: "repo-check",
@@ -95,11 +105,14 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
         output_tail: [install.output, checks.output].join("\n").slice(-3000)
       }) };
     } catch (error) {
-      result = { status: "failed", summary: JSON.stringify({
+      const failureEvidence = String(error?.message || error) + "\\n" + String(error?.output || "");
+      const transientFailure = error?.timed_out === true || /\\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|429|502|503|504)\\b|socket hang up|temporary failure|network (connection|request) (failed|error)|rate limit/i.test(failureEvidence);
+      result = { status: "failed", failure_class: transientFailure ? "transient" : "permanent", summary: JSON.stringify({
         profile: "repo-check",
         repository: EXPECTED_REPOSITORY,
         ref: EXPECTED_REF,
         error: String(error?.message || error).slice(0, 500),
+        failure_class: transientFailure ? "transient" : "permanent",
         evidence: "No success is reported unless the fixed checks actually ran and passed."
       }) };
     } finally {
