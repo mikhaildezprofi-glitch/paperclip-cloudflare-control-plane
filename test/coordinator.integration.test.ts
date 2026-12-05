@@ -1593,18 +1593,18 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       await runCron();
       await runCron();
-      let taskState = await env.DB.prepare(
+      const firstFailureState = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, max_attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; max_attempts: number; next_attempt_at: string | null }>();
-      expect(taskState).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1, max_attempts: 2 });
-      expect(taskState?.next_attempt_at).toBeTruthy();
+      expect(firstFailureState).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1, max_attempts: 2 });
+      expect(firstFailureState?.next_attempt_at).toBeTruthy();
       expect(runNumber).toBe(1);
 
       await runCron();
-      taskState = await env.DB.prepare(
+      const stillBackedOff = await env.DB.prepare(
         "SELECT status, attempts FROM tasks WHERE id = ?"
       ).bind(taskId).first<{ status: string; attempts: number }>();
-      expect(taskState).toMatchObject({ status: "queued", attempts: 1 });
+      expect(stillBackedOff).toMatchObject({ status: "queued", attempts: 1 });
       expect(runNumber).toBe(1);
 
       await env.DB.prepare(
@@ -1622,10 +1622,10 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       await runCron();
       await runCron();
-      taskState = await env.DB.prepare(
+      const finalState = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
-      expect(taskState).toMatchObject({ status: "failed", attempts: 2, next_attempt_at: null });
+      expect(finalState).toMatchObject({ status: "failed", attempts: 2, next_attempt_at: null });
       expect(runNumber).toBe(2);
       const retryEvents = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'retry_scheduled'"
