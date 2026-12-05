@@ -24,19 +24,26 @@ A task lease lasts five minutes. The executor heartbeats every 60 seconds. If th
 
 ## 3. Allowlisted execution profile
 
-The first and only enabled executor profile is read-only `repo-check`:
+Two read-only executor profiles are enabled: `repo-check` and `repo-inspect`.
 
 - The allowed repository and ref are fixed in workflow configuration, not task text.
-- The task title must start with `[repo-check]`.
+- Task titles must start with either `[repo-check]` or `[repo-inspect]`; both profiles are routed only to provider `github-actions`.
 - Task description is untrusted input and is ignored by the executor.
-- The only commands are:
+- `repo-check` runs only:
   - `git rev-parse HEAD`
   - `pnpm install --frozen-lockfile`
   - `pnpm run check`
+- `repo-inspect` runs only:
+  - `git rev-parse HEAD`
+  - `git branch --show-current`
+  - `git status --short`
+  - `git log -5 --oneline --decorate=no`
+  - `git ls-files`
+  - `git diff --stat`
 - No arbitrary shell commands, scripts or URLs.
 - No push, merge, deploy, migration, repository write or secret mutation.
-- Result includes repository, ref/commit SHA, commands, exit codes and bounded output.
-- The executor cannot report success if checks fail or the commit SHA is missing.
+- Results include repository, ref/commit SHA, bounded inventory/check output, fixed command list and exit codes.
+- `repo-check` cannot report success if checks fail or the commit SHA is missing.
 
 A future `repo-change` profile would require a separate policy review. It is not enabled.
 
@@ -92,7 +99,7 @@ This was an actual GitHub Runner execution, not a coordinator-only success:
 2. **Hermes availability:** Hermes API is running on the Android device and exposed through a temporary Cloudflare Quick Tunnel. The tunnel is not a permanent cloud runtime and depends on Termux and the phone staying online.
 3. **Failure classification:** resolved for the current read-only executor. Only explicit transient failures retry; permanent or missing classifications are terminal.
 4. **Coordinator summary failures:** summary-phase failures are terminal by design until a safe summary-only retry mechanism is implemented.
-5. **Execution scope:** only the read-only `repo-check` profile is enabled. No autonomous repository edits, PR creation or deployment are permitted.
+5. **Execution scope:** only the read-only `repo-check` and `repo-inspect` profiles are enabled. No autonomous repository edits, PR creation or deployment are permitted.
 
 **Acceptance:** the real test E2E claim → execute → complete path is verified. The broader system is not yet fully unattended until automatic GitHub dispatch and permanent Hermes hosting are solved.
 
