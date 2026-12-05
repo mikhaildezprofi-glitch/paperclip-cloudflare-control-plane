@@ -290,7 +290,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   ]);
 
   const coordinatorCandidate = await env.DB.prepare(
-    "SELECT 1 AS available FROM tasks JOIN agents ON agents.organization_id = tasks.organization_id AND agents.role = 'coordinator' AND agents.status = 'idle' AND agents.claim_token IS NULL WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND tasks.task_depth = 0 AND EXISTS (SELECT 1 FROM organizations WHERE organizations.id = tasks.organization_id AND organizations.paused_at IS NULL) AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running') LIMIT 1"
+    "SELECT 1 AS available FROM tasks JOIN agents ON agents.organization_id = tasks.organization_id AND agents.role = 'coordinator' AND agents.status = 'idle' AND agents.claim_token IS NULL WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND tasks.task_depth = 0 AND (tasks.next_attempt_at IS NULL OR tasks.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND EXISTS (SELECT 1 FROM organizations WHERE organizations.id = tasks.organization_id AND organizations.paused_at IS NULL) AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running') LIMIT 1"
   ).first<{ available: number }>();
   let coordinatorReady = false;
   if (coordinatorCandidate && env.HERMES_API_URL && env.HERMES_API_KEY) {
@@ -539,8 +539,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       } else if (name === "paperclip_list_tasks") {
         const org = typeof args.organization_id === "string" ? args.organization_id : "";
         const result = org
-          ? await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100").bind(org).all()
-          : await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100").all();
+          ? await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, attempts, max_attempts, next_attempt_at, created_at, updated_at FROM tasks WHERE organization_id = ? ORDER BY created_at DESC LIMIT 100").bind(org).all()
+          : await env.DB.prepare("SELECT id, organization_id, title, status, priority, assigned_agent_id, attempts, max_attempts, next_attempt_at, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100").all();
         data = { tasks: result.results ?? [] };
       } else if (name === "paperclip_create_task") {
         const organizationId = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
@@ -648,7 +648,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         data = { hermes_preflight: await preflight.json() };
       } else if (name === "paperclip_get_task_result") {
         const taskId = typeof args.task_id === "string" ? args.task_id : "";
-        const task = await env.DB.prepare("SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?").bind(taskId).first();
+        const task = await env.DB.prepare("SELECT t.id, t.organization_id, t.title, t.description, t.status, t.priority, t.assigned_agent_id, t.attempts, t.max_attempts, t.next_attempt_at, t.created_at, t.updated_at, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assigned_agent_id WHERE t.id = ?").bind(taskId).first();
         if (!task) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "task_not_found" } }, 404);
         const [events, runs] = await Promise.all([
           env.DB.prepare("SELECT event_type, message, created_at FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT 100").bind(taskId).all(),
@@ -698,7 +698,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 240) : "Paused by administrator";
     const [active, queued] = await Promise.all([
       env.DB.prepare("SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'running'").bind(organizationId).first<{ total: number }>(),
-      env.DB.prepare("SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND assigned_agent_id IS NULL").bind(organizationId).first<{ total: number }>()
+      env.DB.prepare("SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").bind(organizationId).first<{ total: number }>()
     ]);
     await env.DB.prepare(
       "UPDATE organizations SET paused_at = COALESCE(paused_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), pause_reason = ? WHERE id = ?"
