@@ -1164,7 +1164,7 @@ async function stopCoordinatorForDailyLimit(
 async function getHermesUsage(env: Env): Promise<JsonRecord> {
   const [totals, providers, recent] = await Promise.all([
     env.DB.prepare(
-      "SELECT COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.input_tokens') AS INTEGER)), 0) AS input_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.output_tokens') AS INTEGER)), 0) AS output_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL"
+      "SELECT (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.input_tokens') AS INTEGER)), 0) AS input_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.output_tokens') AS INTEGER)), 0) AS output_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL"
     ).first<{ requests: number; input_tokens: number; output_tokens: number; total_tokens: number }>(),
     env.DB.prepare(
       "SELECT COALESCE(provider_name, 'unknown') AS provider, COALESCE(model_name, 'unknown') AS model, COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL GROUP BY provider_name, model_name ORDER BY requests DESC LIMIT 20"
