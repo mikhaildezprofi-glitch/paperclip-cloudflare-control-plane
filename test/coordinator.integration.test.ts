@@ -2247,10 +2247,10 @@ describe("Paperclip D1 and Hermes integration", () => {
     const taskPayload = await taskResponse.json() as { task: { id: string } };
 
     const noHermesEnv = {
-      ...env,
+      ...schedulerTestEnv(),
       HERMES_API_URL: undefined,
       HERMES_API_KEY: undefined
-    };
+    } as unknown as Cloudflare.Env;
     const context = createExecutionContext();
     await worker.scheduled({} as ScheduledController, noHermesEnv, context);
     await waitOnExecutionContext(context);
