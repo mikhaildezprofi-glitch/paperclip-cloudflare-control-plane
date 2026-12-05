@@ -1099,13 +1099,13 @@ async function finishCoordinatorRun(
 async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
+      "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, next_attempt_at = strftime('%Y-%m-%dT00:00:00.000Z', 'now', '+1 day'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
     ).bind(task.id, task.attempts),
     env.DB.prepare(
       "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working'"
     ).bind(task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'failed', 'Достигнут дневной лимит Hermes: 20 запусков UTC')"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'deferred', 'Достигнут дневной лимит Hermes: 20 запусков UTC; задача отложена до следующего UTC-дня')"
     ).bind(makeId(), task.id)
   ]);
 }
