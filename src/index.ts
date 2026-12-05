@@ -1041,6 +1041,7 @@ interface CoordinatorRunRow {
 interface CoordinatorTaskRow extends CoordinatorTaskInput {
   organization_id: string;
   assigned_agent_id: string;
+  max_attempts: number;
 }
 
 async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Promise<void> {
@@ -1050,19 +1051,38 @@ async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Pr
 }
 
 async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: CoordinatorRunRow, owner: string, reason: string): Promise<void> {
+  const httpStatusMatch = reason.match(/(?:HTTP |http_)(\d{3})/);
+  const httpStatus = httpStatusMatch ? Number(httpStatusMatch[1]) : null;
+  const retryable = run.phase === "plan" &&
+    task.attempts < task.max_attempts &&
+    (httpStatus === null || httpStatus === 429 || httpStatus >= 500);
+  const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
+  const retryModifier = "+" + retryDelaySeconds + " seconds";
+  const resultingStatus = retryable ? "queued" : "failed";
+  const retryMessage = "Повтор " + (task.attempts + 1) + "/" + task.max_attempts + " запланирован с backoff после ошибки Hermes plan";
   await env.DB.batch([
     env.DB.prepare(
       "UPDATE coordinator_runs SET status = 'failed', last_error = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status IN ('submitting', 'running')"
     ).bind(reason.slice(0, 1000), run.id, owner),
     env.DB.prepare(
-      "UPDATE tasks SET status = 'failed', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
-    ).bind(task.id, task.attempts, run.id, owner),
+      "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = NULL, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+    ).bind(resultingStatus, retryable ? 1 : 0, retryable ? 1 : 0, retryModifier, task.id, task.attempts, run.id, owner),
     env.DB.prepare(
       "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'failed', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
-    ).bind(makeId(), task.id, "Hermes coordinator остановил задачу: " + reason.slice(0, 500), run.id, owner),
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = ? AND assigned_agent_id IS ?) AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+    ).bind(
+      makeId(),
+      task.id,
+      retryable ? "retry_scheduled" : "failed",
+      retryable ? retryMessage : "Hermes coordinator остановил задачу: " + reason.slice(0, 500),
+      task.id,
+      resultingStatus,
+      retryable ? null : task.assigned_agent_id,
+      run.id,
+      owner
+    ),
     env.DB.prepare(
       "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'failed' AND lease_owner = ?"
     ).bind(run.id, owner)
@@ -1114,7 +1134,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
   if (!env.HERMES_API_URL || !env.HERMES_API_KEY) return false;
 
   const candidates = await env.DB.prepare(
-    "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.attempts, t.assigned_agent_id FROM tasks t JOIN agents a ON a.id = t.assigned_agent_id WHERE t.status = 'running' AND t.task_depth = 0 AND t.lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND a.role = 'coordinator' ORDER BY t.updated_at ASC LIMIT 10"
+    "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.attempts, t.max_attempts, t.assigned_agent_id FROM tasks t JOIN agents a ON a.id = t.assigned_agent_id WHERE t.status = 'running' AND t.task_depth = 0 AND t.lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND a.role = 'coordinator' ORDER BY t.updated_at ASC LIMIT 10"
   ).all<CoordinatorTaskRow>();
   const tasks = candidates.results ?? [];
   if (tasks.length === 0) return false;
