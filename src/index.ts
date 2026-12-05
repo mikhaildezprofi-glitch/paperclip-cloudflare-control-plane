@@ -19,6 +19,7 @@ export interface Env {
   APP_ENV?: string;
   HERMES_API_URL?: string;
   HERMES_API_KEY?: string;
+  HERMES_DAILY_TOKEN_LIMIT?: string;
   PAPERCLIP_ASSISTANT_TOKEN?: string;
 }
 
@@ -59,6 +60,14 @@ function makeId(): string {
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const HERMES_DAILY_RUN_LIMIT = 20;
+const DEFAULT_HERMES_DAILY_TOKEN_LIMIT = 100_000;
+
+function hermesDailyTokenLimit(env: Env): number {
+  const configured = Number(env.HERMES_DAILY_TOKEN_LIMIT ?? DEFAULT_HERMES_DAILY_TOKEN_LIMIT);
+  return Number.isSafeInteger(configured) && configured >= 1_000 && configured <= 10_000_000
+    ? configured
+    : DEFAULT_HERMES_DAILY_TOKEN_LIMIT;
+}
 
 async function readJson(request: Request): Promise<JsonRecord | null> {
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
@@ -1127,7 +1136,11 @@ async function finishCoordinatorRun(
   ]);
 }
 
-async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow): Promise<void> {
+async function stopCoordinatorForDailyLimit(
+  env: Env,
+  task: CoordinatorTaskRow,
+  reason: "run_limit" | "token_limit" = "run_limit"
+): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
       "UPDATE tasks SET status = 'queued', assigned_agent_id = NULL, lease_expires_at = NULL, next_attempt_at = strftime('%Y-%m-%dT00:00:00.000Z', 'now', '+1 day'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ?"
@@ -1137,7 +1150,13 @@ async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow):
     ).bind(task.assigned_agent_id),
     env.DB.prepare(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'deferred', ?)"
-    ).bind(makeId(), task.id, `Достигнут дневной лимит Hermes: ${HERMES_DAILY_RUN_LIMIT} запусков UTC; задача отложена до следующего UTC-дня`)
+    ).bind(
+      makeId(),
+      task.id,
+      reason === "token_limit"
+        ? `Достигнут дневной лимит Hermes: ${hermesDailyTokenLimit(env)} токенов UTC; задача отложена до следующего UTC-дня`
+        : `Достигнут дневной лимит Hermes: ${HERMES_DAILY_RUN_LIMIT} запусков UTC; задача отложена до следующего UTC-дня`
+    )
   ]);
 }
 
@@ -1155,6 +1174,8 @@ async function getHermesUsage(env: Env): Promise<JsonRecord> {
     ).all()
   ]);
   const requests = totals?.requests ?? 0;
+  const tokenLimit = hermesDailyTokenLimit(env);
+  const usedTokens = totals?.total_tokens ?? 0;
   return {
     date_utc: new Date().toISOString().slice(0, 10),
     daily_run_limit: HERMES_DAILY_RUN_LIMIT,
@@ -1163,10 +1184,12 @@ async function getHermesUsage(env: Env): Promise<JsonRecord> {
     daily_tokens: {
       input: totals?.input_tokens ?? 0,
       output: totals?.output_tokens ?? 0,
-      total: totals?.total_tokens ?? 0
+      total: usedTokens
     },
-    daily_token_limit: null,
-    token_limit_enforced: false,
+    daily_token_limit: tokenLimit,
+    daily_tokens_remaining: Math.max(0, tokenLimit - usedTokens),
+    token_limit_reached: usedTokens >= tokenLimit,
+    token_limit_enforced: true,
     provider_usage: providers.results ?? [],
     recent_runs: recent.results ?? []
   };
@@ -1224,14 +1247,22 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       // The quota check and row insertion are one SQLite write statement.
       // This prevents concurrent Cron invocations from reserving more than 20
       // new Hermes runs in the same UTC day.
+      const tokenLimit = hermesDailyTokenLimit(env);
       await env.DB.prepare(
-        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
-      ).bind(id, task.id, task.attempts, phase, requestKey, HERMES_DAILY_RUN_LIMIT).run();
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? AND (SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
+      ).bind(id, task.id, task.attempts, phase, requestKey, HERMES_DAILY_RUN_LIMIT, tokenLimit).run();
       run = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
       if (!run) {
-        await stopCoordinatorForDailyLimit(env, task);
+        const usage = await env.DB.prepare(
+          "SELECT COUNT(*) AS runs, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+        ).first<{ runs: number; tokens: number }>();
+        await stopCoordinatorForDailyLimit(
+          env,
+          task,
+          (usage?.tokens ?? 0) >= tokenLimit ? "token_limit" : "run_limit"
+        );
         return true;
       }
     }
