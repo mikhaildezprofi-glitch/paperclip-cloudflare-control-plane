@@ -90,7 +90,7 @@ This was an actual GitHub Runner execution, not a coordinator-only success:
 
 1. **Automatic wake-up:** GitHub Actions is not dispatched automatically by D1 assignment. The E2E run used a one-shot workflow-file push trigger.
 2. **Hermes availability:** Hermes API is running on the Android device and exposed through a temporary Cloudflare Quick Tunnel. The tunnel is not a permanent cloud runtime and depends on Termux and the phone staying online.
-3. **Failure classification:** explicit worker failures are bounded and retried, but are not yet classified by error type into transient vs permanent.
+3. **Failure classification:** resolved for the current read-only executor. Only explicit transient failures retry; permanent or missing classifications are terminal.
 4. **Coordinator summary failures:** summary-phase failures are terminal by design until a safe summary-only retry mechanism is implemented.
 5. **Execution scope:** only the read-only `repo-check` profile is enabled. No autonomous repository edits, PR creation or deployment are permitted.
 
