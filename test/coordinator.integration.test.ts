@@ -325,22 +325,30 @@ describe("Paperclip D1 and Hermes integration", () => {
       const taskId = taskPayload.task.id;
 
       // First Cron claims the queued root task for the coordinator.
+      console.log("INTEGRATION_CRON_1_START");
       await runCron();
+      console.log("INTEGRATION_CRON_1_DONE");
       let root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
         .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
       expect(root).toMatchObject({ status: "running", assigned_agent_id: coordinatorPayload.agent.id });
 
       // The first admission is rate-limited; the next Cron retries with the same idempotency key.
+      console.log("INTEGRATION_CRON_2_START");
       await runCron();
+      console.log("INTEGRATION_CRON_2_DONE");
       expect(runRequests).toHaveLength(0);
       expect(admissionAttempts).toHaveLength(1);
+      console.log("INTEGRATION_CRON_3_START");
       await runCron();
+      console.log("INTEGRATION_CRON_3_DONE");
       expect(runRequests).toHaveLength(1);
       expect(runRequests[0].session_id).toContain("-attempt-1");
       expect(admissionAttempts[1].idempotency_key).toBe(admissionAttempts[0].idempotency_key);
 
       // The next Cron receives the plan and dispatches its child to a worker.
+      console.log("INTEGRATION_CRON_4_START");
       await runCron();
+      console.log("INTEGRATION_CRON_4_DONE");
       const child = await env.DB.prepare(
         "SELECT id, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
       ).bind(taskId).first<{ id: string; status: string; assigned_agent_id: string }>();
@@ -388,15 +396,21 @@ describe("Paperclip D1 and Hermes integration", () => {
       expect(coordinatorDuringSummary?.status).toBe("working");
 
       // Summary admission is also retried with a stable idempotency key after a simulated outage.
+      console.log("INTEGRATION_CRON_5_START");
       await runCron();
+      console.log("INTEGRATION_CRON_5_DONE");
       expect(admissionAttempts).toHaveLength(3);
+      console.log("INTEGRATION_CRON_6_START");
       await runCron();
+      console.log("INTEGRATION_CRON_6_DONE");
       expect(runRequests).toHaveLength(2);
       expect(runRequests[1].session_id).toContain("-summary");
       expect(admissionAttempts[3].idempotency_key).toBe(admissionAttempts[2].idempotency_key);
 
       // The next Cron receives and commits the summary.
+      console.log("INTEGRATION_CRON_7_START");
       await runCron();
+      console.log("INTEGRATION_CRON_7_DONE");
 
       root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
         .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
@@ -445,7 +459,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       });
       expect(assignLimited.status).toBe(200);
 
+      console.log("INTEGRATION_CRON_8_START");
       await runCron();
+      console.log("INTEGRATION_CRON_8_DONE");
       const limitedTask = await env.DB.prepare("SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?")
         .bind(limitedTaskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
       expect(limitedTask).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1 });
@@ -529,7 +545,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       expect(lateCompletionResponse.status).toBe(404);
       expect(await lateCompletionResponse.json()).toMatchObject({ error: "assigned_running_task_not_found" });
 
+      console.log("INTEGRATION_CRON_9_START");
       await runCron();
+      console.log("INTEGRATION_CRON_9_DONE");
       let backedOffChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
@@ -544,7 +562,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(retryChildId).first<{ total: number }>();
       expect(earlyRetry?.total).toBe(1);
 
+      console.log("INTEGRATION_CRON_10_START");
       await runCron();
+      console.log("INTEGRATION_CRON_10_DONE");
       backedOffChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
@@ -553,7 +573,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.prepare(
         "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
       ).bind(retryChildId).run();
+      console.log("INTEGRATION_CRON_11_START");
       await runCron();
+      console.log("INTEGRATION_CRON_11_DONE");
       const retriedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
@@ -913,7 +935,9 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(expiredRunId, expiredParentId, "expired-parent-run-key")
       ]);
 
+      console.log("INTEGRATION_CRON_12_START");
       await runCron();
+      console.log("INTEGRATION_CRON_12_DONE");
       let recoveredParent = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
@@ -927,7 +951,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.prepare(
         "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
       ).bind(expiredParentId).run();
+      console.log("INTEGRATION_CRON_13_START");
       await runCron();
+      console.log("INTEGRATION_CRON_13_DONE");
       recoveredParent = await env.DB.prepare(
         "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
@@ -988,7 +1014,9 @@ describe("Paperclip D1 and Hermes integration", () => {
         ).bind(retryTaskId, retryOrgPayload.organization.id, retryWorkerPayload.agent.id, retryExhaustionParentId)
       ]);
 
+      console.log("INTEGRATION_CRON_14_START");
       await runCron();
+      console.log("INTEGRATION_CRON_14_DONE");
       let retryState = await env.DB.prepare(
         "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
@@ -1002,7 +1030,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.prepare(
         "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
       ).bind(retryTaskId).run();
+      console.log("INTEGRATION_CRON_15_START");
       await runCron();
+      console.log("INTEGRATION_CRON_15_DONE");
       retryState = await env.DB.prepare(
         "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
@@ -1030,7 +1060,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.prepare(
         "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
       ).bind(retryTaskId).run();
+      console.log("INTEGRATION_CRON_16_START");
       await runCron();
+      console.log("INTEGRATION_CRON_16_DONE");
       retryState = await env.DB.prepare(
         "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
@@ -1044,7 +1076,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.prepare(
         "UPDATE tasks SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'running'"
       ).bind(retryTaskId).run();
+      console.log("INTEGRATION_CRON_17_START");
       await runCron();
+      console.log("INTEGRATION_CRON_17_DONE");
       retryState = await env.DB.prepare(
         "SELECT status, attempts, lease_expires_at, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
       ).bind(retryTaskId).first<{ status: string; attempts: number; lease_expires_at: string | null; assigned_agent_id: string | null; next_attempt_at: string | null }>();
