@@ -238,6 +238,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
     // Only explicitly classified transient failures consume an automatic retry.
     // Missing/unknown classification is permanent by default to avoid retry storms.
+    // This keeps deterministic test/configuration failures from wasting free executor capacity.
     const retryableFailure = outcome === "failed" && failureClass === "transient" && task.attempts < task.max_attempts;
     const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
     const retryModifier = "+" + retryDelaySeconds + " seconds";
