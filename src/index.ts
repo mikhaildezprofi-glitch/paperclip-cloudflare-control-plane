@@ -21,6 +21,7 @@ export interface Env {
   HERMES_API_URL?: string;
   HERMES_API_KEY?: string;
   HERMES_DAILY_TOKEN_LIMIT?: string;
+  HERMES_DAILY_RUN_LIMIT?: string;
   PAPERCLIP_ASSISTANT_TOKEN?: string;
   PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
   TASK_DISPATCH_QUEUE?: QueueBinding<TaskDispatchMessage>;
