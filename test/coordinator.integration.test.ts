@@ -1484,44 +1484,44 @@ describe("Paperclip D1 and Hermes integration", () => {
     expect(firstRetryEvents?.total).toBe(1);
 
     await runCron();
-    taskState = await env.DB.prepare(
+    const delayedState = await env.DB.prepare(
       "SELECT status, attempts FROM tasks WHERE id = ?"
     ).bind(taskId).first<{ status: string; attempts: number }>();
-    expect(taskState).toMatchObject({ status: "queued", attempts: 1 });
+    expect(delayedState).toMatchObject({ status: "queued", attempts: 1 });
 
     await env.DB.prepare(
       "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
     ).bind(taskId).run();
     await runCron();
-    taskState = await env.DB.prepare(
+    const secondAttempt = await env.DB.prepare(
       "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
     ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
-    expect(taskState).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 2 });
+    expect(secondAttempt).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 2 });
 
     const secondFailure = await failTask();
     expect(secondFailure.status).toBe(200);
-    taskState = await env.DB.prepare(
+    const secondFailureState = await env.DB.prepare(
       "SELECT status, attempts, next_attempt_at FROM tasks WHERE id = ?"
     ).bind(taskId).first<{ status: string; attempts: number; next_attempt_at: string | null }>();
-    expect(taskState?.status).toBe("queued");
-    expect(taskState?.attempts).toBe(2);
-    expect(taskState?.next_attempt_at).toBeTruthy();
+    expect(secondFailureState?.status).toBe("queued");
+    expect(secondFailureState?.attempts).toBe(2);
+    expect(secondFailureState?.next_attempt_at).toBeTruthy();
 
     await env.DB.prepare(
       "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
     ).bind(taskId).run();
     await runCron();
-    taskState = await env.DB.prepare(
+    const thirdAttempt = await env.DB.prepare(
       "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
     ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
-    expect(taskState).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 3 });
+    expect(thirdAttempt).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 3 });
 
     const finalFailure = await failTask();
     expect(finalFailure.status).toBe(200);
-    taskState = await env.DB.prepare(
+    const finalState = await env.DB.prepare(
       "SELECT status, attempts, next_attempt_at FROM tasks WHERE id = ?"
     ).bind(taskId).first<{ status: string; attempts: number; next_attempt_at: string | null }>();
-    expect(taskState).toMatchObject({ status: "failed", attempts: 3, next_attempt_at: null });
+    expect(finalState).toMatchObject({ status: "failed", attempts: 3, next_attempt_at: null });
     const retryEvents = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'retry_scheduled'"
     ).bind(taskId).first<{ total: number }>();
