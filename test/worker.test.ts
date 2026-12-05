@@ -306,6 +306,7 @@ describe("Worker routes", () => {
       "paperclip_get_task_result",
       "paperclip_pause_organization",
       "paperclip_resume_organization",
+      "paperclip_get_model_usage",
       "paperclip_check_hermes_preflight"
     ]);
     expect(payload.result.tools.find(tool => tool.name === "paperclip_create_task")?.inputSchema.required).toEqual(["organization_id", "title", "idempotency_key"]);
