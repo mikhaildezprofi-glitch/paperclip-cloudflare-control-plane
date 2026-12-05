@@ -563,6 +563,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["thread_id", "content", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } },
+        { name: "paperclip_cancel_task", description: "Cancel a queued or running task and its descendants. Stops further lease heartbeats and prevents late completion. Requires an idempotency key.", inputSchema: { type: "object", properties: { task_id: { type: "string" }, reason: { type: "string", maxLength: 240 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["task_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_pause_organization", description: "Pause new task assignments for an organization. Already-running tasks continue until completion. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, reason: { type: "string", maxLength: 240 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_resume_organization", description: "Resume queued task assignments for a paused organization. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_get_model_usage", description: "Read UTC-day Hermes request/token usage and provider/model breakdown. Read-only.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -647,6 +648,41 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             env.DB.prepare("UPDATE assistant_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(thread.id, taskId)
           ],
           "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
+        if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
+        data = outcome.data;
+      } else if (name === "paperclip_cancel_task") {
+        const taskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(taskId)) {
+          return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_task_id_required" } }, 400);
+        }
+        const key = mcpIdempotencyKey(request, args);
+        if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
+        const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 240) || "Cancelled by assistant" : "Cancelled by assistant";
+        const task = await env.DB.prepare("SELECT id, status FROM tasks WHERE id = ?").bind(taskId).first<{ id: string; status: string }>();
+        if (!task) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "task_not_found" } }, 404);
+        if (task.status !== "queued" && task.status !== "running" && task.status !== "cancelled") {
+          return json({ jsonrpc: "2.0", id, error: { code: -32009, message: "task_already_terminal", data: { status: task.status } } }, 409);
+        }
+        const pendingDescendants = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM tasks WHERE (parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?)) AND status IN ('queued', 'running')"
+        ).bind(taskId, taskId).first<{ total: number }>();
+        const responseData = {
+          cancelled: true,
+          task_id: taskId,
+          already_cancelled: task.status === "cancelled",
+          descendants_cancelled: pendingDescendants?.total ?? 0,
+          active_executor_stopped_by_lease: true
+        };
+        const outcome = await executeMcpIdempotent(
+          env,
+          name,
+          key,
+          await sha256Hex(JSON.stringify([taskId, reason])),
+          responseData,
+          claimId => buildTaskCancellationStatements(env, taskId, reason, { toolName: name, key, claimId }),
+          "SELECT 1 FROM tasks WHERE id = ? AND status = 'cancelled'",
+          [taskId]
+        );
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
       // Organization pause/resume is idempotent and only gates new assignments.
