@@ -1289,6 +1289,16 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
     const config = { baseUrl: env.HERMES_API_URL, apiKey: env.HERMES_API_KEY };
     if (!run.hermes_run_id) {
+      // Re-check the token budget before every upstream admission, including an existing
+      // submitting row recovered after a previous Cron/Worker interruption.
+      const currentUsage = await env.DB.prepare(
+        "SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL"
+      ).first<{ tokens: number }>();
+      if ((currentUsage?.tokens ?? 0) >= hermesDailyTokenLimit(env)) {
+        await releaseCoordinatorRun(env, run.id, owner);
+        await stopCoordinatorForDailyLimit(env, task, "token_limit");
+        return true;
+      }
       let requestBody: { input: string; instructions: string; session_id: string };
       if (phase === "plan") {
         requestBody = buildCoordinatorRunRequest(task);
