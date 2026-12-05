@@ -225,15 +225,20 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     const body = await readJson(request);
     const outcome = body?.status;
     const summary = typeof body?.summary === "string" ? body.summary.trim().slice(0, 5000) : "";
+    const failureClass = body?.failure_class === "transient" ? "transient" : "permanent";
     if (outcome !== "succeeded" && outcome !== "failed") {
       return json({ error: "invalid_task_outcome" }, 400);
+    }
+    if (outcome === "failed" && body?.failure_class !== undefined && body.failure_class !== "transient" && body.failure_class !== "permanent") {
+      return json({ error: "invalid_failure_class" }, 400);
     }
     const task = await env.DB.prepare(
       "SELECT id, attempts, max_attempts FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
     ).bind(completeMatch[1], agent.id).first<{ id: string; attempts: number; max_attempts: number }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
-    // Explicit executor failures use the same bounded backoff policy as expired leases.
-    const retryableFailure = outcome === "failed" && task.attempts < task.max_attempts;
+    // Only explicitly classified transient failures consume an automatic retry.
+    // Missing/unknown classification is permanent by default to avoid retry storms.
+    const retryableFailure = outcome === "failed" && failureClass === "transient" && task.attempts < task.max_attempts;
     const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
     const retryModifier = "+" + retryDelaySeconds + " seconds";
     const resultingStatus = retryableFailure ? "queued" : outcome;
@@ -264,6 +269,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       task_id: completeMatch[1],
       status: resultingStatus,
       retry_scheduled: retryableFailure,
+      failure_class: outcome === "failed" ? failureClass : null,
       retry_at: updatedTask?.next_attempt_at ?? null
     });
   }
