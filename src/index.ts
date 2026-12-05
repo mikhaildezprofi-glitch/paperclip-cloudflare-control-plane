@@ -1,3 +1,4 @@
+import { WorkflowEntrypoint } from "cloudflare:workers";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -21,6 +22,11 @@ export interface Env {
   HERMES_API_KEY?: string;
   HERMES_DAILY_TOKEN_LIMIT?: string;
   PAPERCLIP_ASSISTANT_TOKEN?: string;
+  PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
+}
+
+interface WorkflowBinding<T> {
+  create(options: { id: string; params: T }): Promise<{ id: string }>;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -132,13 +138,15 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   if (!agent) return json({ error: "agent_unauthorized" }, 401);
 
   if (request.method === "POST" && url.pathname === "/agent/heartbeat") {
+    const leaseToken = request.headers.get("x-paperclip-lease-token") ?? "";
+    if (!/^[0-9a-f-]{36}$/i.test(leaseToken)) return json({ error: "lease_token_required" }, 400);
     const heartbeatResults = await env.DB.batch([
       env.DB.prepare(
         "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
       ).bind(agent.id),
       env.DB.prepare(
-        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-      ).bind(agent.id)
+        "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE assigned_agent_id = ? AND status = 'running' AND lease_token = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+      ).bind(agent.id, leaseToken)
     ]);
     return json({
       alive: true,
@@ -160,7 +168,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       return json({ task: null, coordinator_managed_by: "hermes" });
     }
     const task = await env.DB.prepare(
-      "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ORDER BY updated_at ASC LIMIT 1"
+      "SELECT id, title, description, priority, attempts, max_attempts, lease_expires_at, lease_token, lease_generation, created_at FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ORDER BY updated_at ASC LIMIT 1"
     ).bind(agent.id).first();
     return json({ task: task ?? null });
   }
@@ -222,6 +230,8 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
     if (agent.role === "coordinator" && env.HERMES_API_URL && env.HERMES_API_KEY) {
       return json({ error: "coordinator_managed_by_hermes" }, 409);
     }
+    const leaseToken = request.headers.get("x-paperclip-lease-token") ?? "";
+    if (!/^[0-9a-f-]{36}$/i.test(leaseToken)) return json({ error: "lease_token_required" }, 400);
     const body = await readJson(request);
     const outcome = body?.status;
     const summary = typeof body?.summary === "string" ? body.summary.trim().slice(0, 5000) : "";
@@ -233,8 +243,8 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       return json({ error: "invalid_failure_class" }, 400);
     }
     const task = await env.DB.prepare(
-      "SELECT id, attempts, max_attempts FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
-    ).bind(completeMatch[1], agent.id).first<{ id: string; attempts: number; max_attempts: number }>();
+      "SELECT id, attempts, max_attempts FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_token = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+    ).bind(completeMatch[1], agent.id, leaseToken).first<{ id: string; attempts: number; max_attempts: number }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
     // Only explicitly classified transient failures consume an automatic retry.
     // Missing/unknown classification is permanent by default to avoid retry storms.
@@ -247,7 +257,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
 
     const completion = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = NULL, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
+        "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = NULL, lease_token = NULL, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
       ).bind(resultingStatus, retryableFailure ? 1 : 0, retryableFailure ? 1 : 0, retryModifier, completeMatch[1], agent.id),
       env.DB.prepare(
         "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
@@ -341,8 +351,8 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
         "UPDATE agents SET status = 'working', claim_token = ? WHERE id = ? AND status = 'idle' AND claim_token IS NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL)"
       ).bind(claimToken, agent.id, agent.id, task.id),
       env.DB.prepare(
-        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), next_attempt_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
-      ).bind(agent.id, task.id, agent.id, claimToken, agent.id, task.id),
+        "UPDATE tasks SET assigned_agent_id = ?, status = 'running', attempts = attempts + 1, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), lease_token = ?, lease_generation = lease_generation + 1, next_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'queued' AND assigned_agent_id IS NULL AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND status = 'working' AND claim_token = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running' AND id != ?)"
+      ).bind(agent.id, claimToken, task.id, agent.id, claimToken, agent.id, task.id),
       env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, 'assigned', ? FROM tasks WHERE id = ? AND status = 'running' AND assigned_agent_id = ? AND EXISTS (SELECT 1 FROM agents WHERE id = ? AND claim_token = ?)"
       ).bind(makeId(), "Планировщик назначил задачу агенту " + agent.id, task.id, agent.id, agent.id, claimToken),
@@ -1573,20 +1583,38 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
   return false;
 }
 
-export default {
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil((async () => {
-      try {
-        await processHermesCoordinator(env);
-      } catch {
-        // A failed coordinator tick must not prevent queue recovery and dispatch.
-        // Its run lease expires and can be reclaimed by a later Cron invocation.
-      }
+async function runSchedulerTick(env: Env): Promise<{ coordinator_processed: boolean; assigned_tasks: number }> {
+  let coordinatorProcessed = false;
+  try {
+    coordinatorProcessed = await processHermesCoordinator(env);
+  } catch {
+    // D1 leases and bounded retries make the next scheduler tick safe.
+  }
+  const assignedTasks = await dispatchQueuedTasks(env);
+  return { coordinator_processed: coordinatorProcessed, assigned_tasks: assignedTasks };
+}
 
-      // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
-      // before leasing any root task. Worker subtasks remain independent.
-      await dispatchQueuedTasks(env);
-    })());
+export class PaperclipSchedulerWorkflow extends WorkflowEntrypoint<Env, { scheduled_time: number }> {
+  async run(_event: WorkflowEvent<{ scheduled_time: number }>, step: WorkflowStep): Promise<{ coordinator_processed: boolean; assigned_tasks: number }> {
+    return step.do(
+      "paperclip-scheduler-tick",
+      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" } },
+      async () => runSchedulerTick(this.env)
+    );
+  }
+}
+
+export default {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const scheduledTime = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
+    if (env.PAPERCLIP_TICK_WORKFLOW) {
+      ctx.waitUntil(env.PAPERCLIP_TICK_WORKFLOW.create({
+        id: "scheduler-" + Math.floor(scheduledTime / 60_000),
+        params: { scheduled_time: scheduledTime }
+      }).then(() => undefined).catch(() => undefined));
+      return;
+    }
+    ctx.waitUntil(runSchedulerTick(env));
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
