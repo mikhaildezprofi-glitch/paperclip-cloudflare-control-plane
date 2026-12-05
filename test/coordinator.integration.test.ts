@@ -1753,6 +1753,11 @@ describe("Paperclip D1 and Hermes integration", () => {
         agent_id: coordinatorPayload.agent.id
       });
       expect(assignment.status).toBe(200);
+      // Simulate a previously reserved but not yet admitted plan run recovered after interruption.
+      const pendingRunId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, 1, 'plan', ?, 'submitting')"
+      ).bind(pendingRunId, taskId, "token-budget-pending-" + taskId).run();
 
       await runCron();
       const deferred = await env.DB.prepare(
@@ -1766,10 +1771,10 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT message FROM task_events WHERE task_id = ? AND event_type = 'deferred' ORDER BY created_at DESC LIMIT 1"
       ).bind(taskId).first<{ message: string }>();
       expect(deferredEvent?.message).toContain("100000 токенов");
-      const noCoordinatorRun = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
+      const pendingCoordinatorRun = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ? AND status = 'submitting' AND hermes_run_id IS NULL AND lease_owner IS NULL"
       ).bind(taskId).first<{ total: number }>();
-      expect(noCoordinatorRun?.total).toBe(0);
+      expect(pendingCoordinatorRun?.total).toBe(1);
     } finally {
       globalThis.fetch = originalFetch;
     }
