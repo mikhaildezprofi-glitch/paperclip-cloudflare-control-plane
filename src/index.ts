@@ -218,20 +218,25 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       return json({ error: "invalid_task_outcome" }, 400);
     }
     const task = await env.DB.prepare(
-      "SELECT id FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
-    ).bind(completeMatch[1], agent.id).first<{ id: string }>();
+      "SELECT id, attempts, max_attempts FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
+    ).bind(completeMatch[1], agent.id).first<{ id: string; attempts: number; max_attempts: number }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
+    const retryableFailure = outcome === "failed" && task.attempts < task.max_attempts;
+    const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
+    const retryModifier = "+" + retryDelaySeconds + " seconds";
+    const resultingStatus = retryableFailure ? "queued" : outcome;
+    const retryMessage = "Повтор " + (task.attempts + 1) + "/" + task.max_attempts + " запланирован с backoff после ошибки исполнителя";
 
     const completion = await env.DB.batch([
       env.DB.prepare(
-        "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
-      ).bind(outcome, completeMatch[1], agent.id),
+        "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = NULL, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND assigned_agent_id = ? AND status = 'running' AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND NOT EXISTS (SELECT 1 FROM tasks AS child WHERE child.parent_task_id = tasks.id AND child.status NOT IN ('succeeded', 'failed', 'cancelled'))"
+      ).bind(resultingStatus, retryableFailure ? 1 : 0, retryableFailure ? 1 : 0, retryModifier, completeMatch[1], agent.id),
       env.DB.prepare(
         "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
       ).bind(agent.id, agent.id),
       env.DB.prepare(
-        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ?"
-      ).bind(makeId(), outcome, summary || ("Агент завершил задачу: " + outcome), completeMatch[1], outcome)
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, id, ?, ? FROM tasks WHERE id = ? AND status = ? AND assigned_agent_id IS ?"
+      ).bind(makeId(), retryableFailure ? "retry_scheduled" : outcome, retryableFailure ? retryMessage : (summary || ("Агент завершил задачу: " + outcome)), completeMatch[1], resultingStatus, retryableFailure ? null : agent.id)
     ]);
     if ((completion[0]?.meta?.changes ?? 0) !== 1) {
       const current = await env.DB.prepare(
@@ -239,7 +244,16 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       ).bind(completeMatch[1], agent.id).first<{ total: number }>();
       return current?.total ? json({ error: "child_tasks_pending" }, 409) : json({ error: "task_completion_conflict" }, 409);
     }
-    return json({ completed: true, task_id: completeMatch[1], status: outcome });
+    const updatedTask = retryableFailure
+      ? await env.DB.prepare("SELECT next_attempt_at FROM tasks WHERE id = ?").bind(completeMatch[1]).first<{ next_attempt_at: string | null }>()
+      : null;
+    return json({
+      completed: true,
+      task_id: completeMatch[1],
+      status: resultingStatus,
+      retry_scheduled: retryableFailure,
+      retry_at: updatedTask?.next_attempt_at ?? null
+    });
   }
 
   return json({ error: "not_found" }, 404);
