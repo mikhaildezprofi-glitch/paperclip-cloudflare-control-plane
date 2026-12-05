@@ -40,6 +40,34 @@ describe("Hermes coordinator protocol", () => {
     expect(parseHermesRunStatus({ run_id: "run_abcdef", status: "unknown" })).toBeNull();
   });
 
+  it("parses sanitized provider, model and non-negative token usage metadata", () => {
+    expect(parseHermesRunStatus({
+      run_id: "run_abcdef",
+      status: "completed",
+      output: "ok",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 }
+    })).toMatchObject({
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 }
+    });
+    expect(parseHermesRunStatus({
+      run_id: "run_abcdef",
+      status: "completed",
+      provider: "groq\nBearer secret",
+      model: "model",
+      usage: { input_tokens: -1, output_tokens: 2.5, total_tokens: "unknown" }
+    })).toMatchObject({ model: "model" });
+    const invalid = parseHermesRunStatus({
+      run_id: "run_abcdef",
+      status: "completed",
+      usage: { input_tokens: -1, output_tokens: 2.5, total_tokens: "unknown" }
+    });
+    expect(invalid?.usage).toBeUndefined();
+  });
+
   it("accepts only strict JSON plans with at most ten valid subtasks", () => {
     expect(parseCoordinatorPlan(JSON.stringify({
       subtasks: [{ title: "Проверить API", description: "Составить отчёт", priority: 2 }],
