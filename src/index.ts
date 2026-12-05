@@ -1426,7 +1426,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
       if (!run) {
         const usage = await env.DB.prepare(
-          "SELECT COALESCE(SUM(attempt_count), 0) AS runs, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+          "SELECT (SELECT COALESCE(SUM(attempt_count), 0) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) AS runs, (SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL) AS tokens"
         ).first<{ runs: number; tokens: number }>();
         await stopCoordinatorForDailyLimit(
           env,
