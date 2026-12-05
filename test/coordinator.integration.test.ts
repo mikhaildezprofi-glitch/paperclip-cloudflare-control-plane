@@ -1767,6 +1767,155 @@ describe("Paperclip D1 and Hermes integration", () => {
     expect(retryEvents?.total).toBe(0);
   });
 
+  it("retries one transient Hermes summary failure without replaying completed child tasks", async () => {
+    const originalFetch = globalThis.fetch;
+    let summaryStarts = 0;
+    let planStarts = 0;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/capabilities") {
+        return Response.json({ platform: "hermes-agent", model: "test-hermes", auth: { required: true }, features: { responses_api: true } });
+      }
+      if (url.pathname === "/v1/toolsets") {
+        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+      }
+      if (url.pathname === "/v1/runs" && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as { session_id: string };
+        if (payload.session_id.endsWith("-summary")) {
+          summaryStarts += 1;
+          return Response.json({ run_id: "run_summary_retry_" + summaryStarts, status: "started" }, { status: 202 });
+        }
+        planStarts += 1;
+        return Response.json({ run_id: "run_summary_retry_plan", status: "started" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/runs/run_summary_retry_plan") {
+        return Response.json({
+          run_id: "run_summary_retry_plan",
+          status: "completed",
+          output: JSON.stringify({ subtasks: [{ title: "Summary retry child", description: "Complete one bounded test child.", priority: 2 }] }),
+          provider: "groq",
+          model: "openai/gpt-oss-20b",
+          usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 }
+        });
+      }
+      if (url.pathname === "/v1/runs/run_summary_retry_1") {
+        return Response.json({
+          run_id: "run_summary_retry_1",
+          status: "failed",
+          error: "HTTP 503 temporary upstream failure",
+          provider: "groq",
+          model: "openai/gpt-oss-20b",
+          usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 }
+        });
+      }
+      if (url.pathname === "/v1/runs/run_summary_retry_2") {
+        return Response.json({
+          run_id: "run_summary_retry_2",
+          status: "completed",
+          output: JSON.stringify({ summary: "All child work completed and verified." }),
+          provider: "cloudflare-workers-ai",
+          model: "@cf/test-model",
+          usage: { input_tokens: 30, output_tokens: 10, total_tokens: 40 }
+        });
+      }
+      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
+    };
+
+    try {
+      const organizationResponse = await api("/api/organizations", "POST", { name: "Summary Retry Organization" });
+      const organization = await organizationResponse.json() as { organization: { id: string } };
+      const coordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: organization.organization.id,
+        name: "Summary Retry Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const coordinator = await coordinatorResponse.json() as { agent: { id: string } };
+      const workerResponse = await api("/api/agents", "POST", {
+        organization_id: organization.organization.id,
+        name: "Summary Retry Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const worker = await workerResponse.json() as { agent: { id: string }; agent_token: string };
+      const taskResponse = await api("/api/tasks", "POST", {
+        organization_id: organization.organization.id,
+        title: "Summary retry root task",
+        description: "Plan one child and produce a final summary.",
+        priority: 2
+      });
+      const rootPayload = await taskResponse.json() as { task: { id: string } };
+      const rootId = rootPayload.task.id;
+
+      await runCron();
+      await runCron();
+      await runCron();
+      const child = await env.DB.prepare(
+        "SELECT id, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
+      ).bind(rootId).first<{ id: string; status: string; assigned_agent_id: string | null }>();
+      expect(child).toMatchObject({ status: "running", assigned_agent_id: worker.agent.id });
+      expect(planStarts).toBe(1);
+
+      const childComplete = await workerModule.fetch(new Request(
+        "https://paperclip.test/agent/tasks/" + child!.id + "/complete",
+        {
+          method: "POST",
+          headers: { authorization: "Bearer " + worker.agent_token, "content-type": "application/json" },
+          body: JSON.stringify({ status: "succeeded", summary: "Child completed successfully." })
+        }
+      ), env);
+      expect(childComplete.status).toBe(200);
+
+      await runCron();
+      expect(summaryStarts).toBe(1);
+      await runCron();
+
+      let rootState = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?").bind(rootId).first<{ status: string }>();
+      expect(rootState?.status).toBe("running");
+      let summaryRun = await env.DB.prepare(
+        "SELECT status, attempt_count, next_attempt_at, request_key, usage_json FROM coordinator_runs WHERE task_id = ? AND phase = 'summary'"
+      ).bind(rootId).first<{ status: string; attempt_count: number; next_attempt_at: string | null; request_key: string; usage_json: string | null }>();
+      expect(summaryRun).toMatchObject({ status: "submitting", attempt_count: 2 });
+      expect(summaryRun?.next_attempt_at).toBeTruthy();
+      expect(summaryRun?.request_key).toContain("-retry-2");
+      expect(JSON.parse(summaryRun!.usage_json!)).toMatchObject({ input_tokens: 20, output_tokens: 5, total_tokens: 25 });
+
+      const childCountBeforeRetry = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE parent_task_id = ?"
+      ).bind(rootId).first<{ total: number }>();
+      expect(childCountBeforeRetry?.total).toBe(1);
+      await env.DB.prepare(
+        "UPDATE coordinator_runs SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE task_id = ? AND phase = 'summary'"
+      ).bind(rootId).run();
+
+      await runCron();
+      expect(summaryStarts).toBe(2);
+      await runCron();
+
+      rootState = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?").bind(rootId).first<{ status: string }>();
+      expect(rootState?.status).toBe("succeeded");
+      summaryRun = await env.DB.prepare(
+        "SELECT status, attempt_count, next_attempt_at, provider_name, model_name, usage_json FROM coordinator_runs WHERE task_id = ? AND phase = 'summary'"
+      ).bind(rootId).first<{ status: string; attempt_count: number; next_attempt_at: string | null; provider_name: string | null; model_name: string | null; usage_json: string | null }>();
+      expect(summaryRun).toMatchObject({
+        status: "completed",
+        attempt_count: 2,
+        next_attempt_at: null,
+        provider_name: "multiple",
+        model_name: "multiple"
+      });
+      expect(JSON.parse(summaryRun!.usage_json!)).toMatchObject({ input_tokens: 50, output_tokens: 15, total_tokens: 65 });
+      const childCountAfterRetry = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE parent_task_id = ?"
+      ).bind(rootId).first<{ total: number }>();
+      expect(childCountAfterRetry?.total).toBe(1);
+      expect(summaryStarts).toBe(2);
+      expect(planStarts).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("retries transient Hermes plan failures with bounded backoff", async () => {
     const originalFetch = globalThis.fetch;
     let runNumber = 0;
