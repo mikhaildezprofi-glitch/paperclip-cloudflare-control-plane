@@ -43,8 +43,8 @@ A future `repo-change` profile would require a separate policy review. It is not
 ## 4. Retry and pause behavior
 
 - Expired leases are recovered by the scheduler with bounded backoff: 15 seconds after attempt one, 30 seconds after attempt two, then 60 seconds, subject to `max_attempts`.
-- Explicit worker `failed` completions are also requeued with the same bounded backoff until `max_attempts`; the final failure becomes terminal.
-- A retryable completion response reports `status: queued`, `retry_scheduled: true` and `retry_at`. The GitHub job itself still exits unsuccessfully when its checks failed.
+- Worker `failed` completions carry `failure_class`: only explicit `transient` failures are requeued with bounded backoff until `max_attempts`; `permanent`, missing or invalid classifications do not retry. The executor classifies timeouts and recognizable network/429/5xx evidence as transient; deterministic profile, SHA, dependency/check failures without transient evidence default to permanent.
+- A retryable completion response reports `status: queued`, `retry_scheduled: true`, `failure_class: transient` and `retry_at`. Permanent failures remain terminal. The GitHub job itself still exits unsuccessfully when its checks failed.
 - Retry events are deduplicated in D1.
 - Organization pause prevents new assignments but does not interrupt tasks already running. Resume makes due queued tasks eligible again.
 - Hermes plan-phase transient failures retry with backoff. Summary-phase failures remain terminal to avoid replaying already-completed child tasks.
