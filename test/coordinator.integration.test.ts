@@ -1550,9 +1550,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       }
       if (url.pathname === "/v1/runs" && init?.method === "POST") {
         runNumber += 1;
-        return Response.json({ run_id: "plan-failure-" + runNumber, status: "started" }, { status: 202 });
+        return Response.json({ run_id: "run_plan_failure_" + runNumber, status: "started" }, { status: 202 });
       }
-      const runMatch = url.pathname.match(/^\/v1\/runs\/(plan-failure-[0-9]+)$/);
+      const runMatch = url.pathname.match(/^\/v1\/runs\/(run_plan_failure_[0-9]+)$/);
       if (runMatch) {
         return Response.json({
           run_id: runMatch[1],
