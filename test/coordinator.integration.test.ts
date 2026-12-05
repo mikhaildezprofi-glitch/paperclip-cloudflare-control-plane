@@ -447,7 +447,7 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COALESCE(SUM(attempt_count), 0) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
       ).first<{ total: number }>();
       const quotaLimit = Math.max(1, quotaRunsBefore?.total ?? 1);
-      const quotaSchedulerEnv = new Proxy(schedulerTestEnv(), {
+      const quotaSchedulerEnv = new Proxy(env, {
         get(target, property, receiver) {
           if (property === "HERMES_DAILY_RUN_LIMIT") return String(quotaLimit);
           return Reflect.get(target, property, receiver);
