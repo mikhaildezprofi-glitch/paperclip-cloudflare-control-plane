@@ -7,7 +7,8 @@ import {
   parseCoordinatorSummary,
   startHermesRequest,
   type CoordinatorChildResult,
-  type CoordinatorTaskInput
+  type CoordinatorTaskInput,
+  type HermesRunStatus
 } from "./hermes";
 
 export interface Env {
@@ -57,6 +58,7 @@ function makeId(): string {
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+const HERMES_DAILY_RUN_LIMIT = 20;
 
 async function readJson(request: Request): Promise<JsonRecord | null> {
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
@@ -525,6 +527,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } },
         { name: "paperclip_pause_organization", description: "Pause new task assignments for an organization. Already-running tasks continue until completion. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, reason: { type: "string", maxLength: 240 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_resume_organization", description: "Resume queued task assignments for a paused organization. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
+        { name: "paperclip_get_model_usage", description: "Read UTC-day Hermes request/token usage and provider/model breakdown. Read-only.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
         { name: "paperclip_check_hermes_preflight", description: "Run a read-only Hermes connectivity and safe-toolset preflight. Returns sanitized readiness details and never exposes credentials.", inputSchema: { type: "object", properties: {}, additionalProperties: false } }
       ]}
     });
@@ -643,6 +646,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         );
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
+      } else if (name === "paperclip_get_model_usage") {
+        data = await getHermesUsage(env);
       } else if (name === "paperclip_check_hermes_preflight") {
         const preflight = await checkHermesSafety(env);
         data = { hermes_preflight: await preflight.json() };
@@ -652,7 +657,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         if (!task) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "task_not_found" } }, 404);
         const [events, runs] = await Promise.all([
           env.DB.prepare("SELECT event_type, message, created_at FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT 100").bind(taskId).all(),
-          env.DB.prepare("SELECT phase, status, output_text, result_json, last_error, created_at, updated_at FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC LIMIT 20").bind(taskId).all()
+          env.DB.prepare("SELECT phase, status, output_text, result_json, provider_name, model_name, usage_json, last_error, created_at, updated_at FROM coordinator_runs WHERE task_id = ? ORDER BY created_at ASC LIMIT 20").bind(taskId).all()
         ]);
         data = { task, events: events.results ?? [], coordinator_runs: runs.results ?? [] };
       } else {
@@ -668,6 +673,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
     return checkHermesSafety(env);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/usage") {
+    return json(await getHermesUsage(env));
   }
 
   if (request.method === "GET" && url.pathname === "/api/organizations") {
@@ -1096,12 +1105,13 @@ async function finishCoordinatorRun(
   run: CoordinatorRunRow,
   owner: string,
   summary: string,
-  outcome: "succeeded" | "failed"
+  outcome: "succeeded" | "failed",
+  runMetadata: Pick<HermesRunStatus, "provider" | "model" | "usage">
 ): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
-    ).bind(summary, JSON.stringify({ summary, outcome }), run.id, owner),
+      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, provider_name = ?, model_name = ?, usage_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
+    ).bind(summary, JSON.stringify({ summary, outcome }), runMetadata.provider ?? null, runMetadata.model ?? null, runMetadata.usage ? JSON.stringify(runMetadata.usage) : null, run.id, owner),
     env.DB.prepare(
       "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
     ).bind(outcome, task.id, task.attempts, run.id, owner),
@@ -1126,9 +1136,39 @@ async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow):
       "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working'"
     ).bind(task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'deferred', 'Достигнут дневной лимит Hermes: 20 запусков UTC; задача отложена до следующего UTC-дня')"
-    ).bind(makeId(), task.id)
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'deferred', ?)"
+    ).bind(makeId(), task.id, `Достигнут дневной лимит Hermes: ${HERMES_DAILY_RUN_LIMIT} запусков UTC; задача отложена до следующего UTC-дня`)
   ]);
+}
+
+async function getHermesUsage(env: Env): Promise<JsonRecord> {
+  const [totals, providers, recent] = await Promise.all([
+    env.DB.prepare(
+      "SELECT COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.input_tokens') AS INTEGER)), 0) AS input_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.output_tokens') AS INTEGER)), 0) AS output_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+    ).first<{ requests: number; input_tokens: number; output_tokens: number; total_tokens: number }>(),
+    env.DB.prepare(
+      "SELECT COALESCE(provider_name, 'unknown') AS provider, COALESCE(model_name, 'unknown') AS model, COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') GROUP BY provider_name, model_name ORDER BY requests DESC LIMIT 20"
+    ).all(),
+    env.DB.prepare(
+      "SELECT task_id, phase, status, provider_name, model_name, usage_json, created_at FROM coordinator_runs ORDER BY created_at DESC LIMIT 20"
+    ).all()
+  ]);
+  const requests = totals?.requests ?? 0;
+  return {
+    date_utc: new Date().toISOString().slice(0, 10),
+    daily_run_limit: HERMES_DAILY_RUN_LIMIT,
+    daily_runs: requests,
+    daily_runs_remaining: Math.max(0, HERMES_DAILY_RUN_LIMIT - requests),
+    daily_tokens: {
+      input: totals?.input_tokens ?? 0,
+      output: totals?.output_tokens ?? 0,
+      total: totals?.total_tokens ?? 0
+    },
+    daily_token_limit: null,
+    token_limit_enforced: false,
+    provider_usage: providers.results ?? [],
+    recent_runs: recent.results ?? []
+  };
 }
 
 async function processHermesCoordinator(env: Env): Promise<boolean> {
@@ -1184,8 +1224,8 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       // This prevents concurrent Cron invocations from reserving more than 20
       // new Hermes runs in the same UTC day.
       await env.DB.prepare(
-        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < 20 ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
-      ).bind(id, task.id, task.attempts, phase, requestKey).run();
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
+      ).bind(id, task.id, task.attempts, phase, requestKey, HERMES_DAILY_RUN_LIMIT).run();
       run = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
@@ -1289,8 +1329,8 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         ).bind(makeId(), task.id, delegationKey, run.id, owner));
       }
       statements.push(env.DB.prepare(
-        "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
-      ).bind(remoteRun.output.slice(0, 20000), JSON.stringify(plan), run.id, owner));
+        "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, provider_name = ?, model_name = ?, usage_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
+      ).bind(remoteRun.output.slice(0, 20000), JSON.stringify(plan), remoteRun.provider ?? null, remoteRun.model ?? null, remoteRun.usage ? JSON.stringify(remoteRun.usage) : null, run.id, owner));
       statements.push(env.DB.prepare(
         "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, 'planned', ? WHERE EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
       ).bind(makeId(), task.id, "Hermes подготовил план: " + plan.subtasks.length + " подзадач", run.id, owner));
@@ -1310,7 +1350,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       "SELECT COUNT(*) AS total, SUM(CASE WHEN status != 'succeeded' THEN 1 ELSE 0 END) AS unsuccessful FROM tasks WHERE parent_task_id = ?"
     ).bind(task.id).first<{ total: number; unsuccessful: number | null }>();
     const outcome = (childState?.unsuccessful ?? 0) === 0 ? "succeeded" : "failed";
-    await finishCoordinatorRun(env, task, run, owner, summary.summary, outcome);
+    await finishCoordinatorRun(env, task, run, owner, summary.summary, outcome, remoteRun);
     return true;
   }
   return false;
