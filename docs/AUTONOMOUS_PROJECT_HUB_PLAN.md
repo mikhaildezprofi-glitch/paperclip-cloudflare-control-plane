@@ -461,3 +461,38 @@ CI run `47445142053` — success.
 - Production и `main` не затронуты.
 
 **Решение:** базовые state-machine safeguards, bounded lease retries, fair dispatch и organization pause/resume реализованы и покрыты тестами. Следующая работа — durable GitHub dispatch, retry policy для явных ошибок, task-level cancellation/pause semantics и постоянный Hermes runtime. Не объявлять систему полностью автономной до закрытия этих пунктов.
+
+
+## Этап 4 — модельный маршрутизатор, бюджеты и наблюдаемость (2026-12-05)
+
+**Статус: core PASS; остаются интеграционные и эксплуатационные пробелы.**
+
+- Usage ledger хранит provider/model и input/output/total tokens для coordinator runs; API и MCP дают read-only дневную статистику.
+- Введены лимиты Hermes: не более 20 coordinator runs и 100 000 tokens за UTC-день. Test Worker задаёт token budget явно. Новая отправка в Hermes блокируется до следующего UTC-дня при исчерпании бюджета; проверка выполняется также для восстановленных `submitting` runs.
+- Token usage учитывается по дате завершения запроса (`updated_at`), отдельно от дневного числа запусков. Уже выполняющиеся запросы не прерываются при достижении лимита.
+- Provider failover и cooldown остаются ответственностью Hermes runtime. В конфигурации доступны Gemini primary, Groq и Cloudflare Workers AI fallback; платный fallback не добавлен.
+- Локальный Hermes API smoke завершился `completed`, 3031 tokens. API не вернул underlying provider label, поэтому provider данного запуска не атрибутирован.
+- CI run `47520866789` — success, 50/50 tests; Test Worker deploy run `47520855054` — success.
+- Открыто: добавить достоверную атрибуцию provider в API result; отдельный live integration test фактического перехода на fallback после Gemini 429; автоматически обновлять test Worker `HERMES_API_URL` после ротации Quick Tunnel.
+
+## Этап 5 — task lifecycle controls (2026-12-05)
+
+**Статус: cancellation core реализован; финальная проверка последнего hardening commit ожидается.**
+
+- Добавлен admin endpoint `POST /api/tasks/:id/cancel`, доступный только с HUB admin authorization.
+- Отмена атомарно распространяется на root task, дочерние и внучатые задачи (максимальная глубина текущей модели — 2); активные Hermes coordinator runs переводятся в `cancelled`, lease очищаются, terminal events записываются один раз.
+- Агентам, занятым отменёнными задачами, снимается рабочий статус. Очистка ограничена только агентами дерева отменяемой задачи.
+- После отмены следующий executor heartbeat возвращает `task_active: false`; поздний completion не может перевести отменённую задачу в успех.
+- Повторная REST-отмена безопасна и возвращает `already_cancelled`; отмена succeeded/failed задачи отклоняется.
+- Добавлен MCP tool `paperclip_cancel_task` с обязательным idempotency key. Повтор того же запроса возвращает сохранённый результат, повтор ключа с другим payload конфликтует через общую idempotency защиту.
+- CI run `47526525423` — success на commit `1c1612a2fa1ad50788cda29e9d27cc9bbeb9bb6e`; 51/51 tests passed. Test Worker deploy run `47526525425` — success. Следующий hardening commit `4a8230d1512e975ac1ddf33abdab24d70c0f42df` сужает agent cleanup до исполнителей дерева отменяемой задачи; CI/deploy для него ещё ожидаются.
+
+### Оставшиеся пункты Project Loop
+
+1. Retry classification: различать временные ошибки и постоянные ошибки worker, не тратить попытки на ошибки конфигурации/валидации.
+2. Summary recovery: безопасно повторять только coordinator summary, не дублируя уже завершённые child tasks.
+3. Durable GitHub dispatch: запускать Actions после assignment без comment-only push.
+4. Hermes hosting: убрать зависимость от телефона/временного Quick Tunnel.
+5. Project Loop: безопасное repo inspection → plan → bounded task graph → allowlisted executor → result verification → summary; write operations остаются выключенными до отдельного review/approval layer.
+
+**Граница безопасности:** пока разрешён только read-only `repo-check`. Нет произвольного shell, автоматических commit/push/PR, merge или production deploy. `main` и production не изменять.
