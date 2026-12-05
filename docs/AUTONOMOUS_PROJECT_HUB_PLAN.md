@@ -72,6 +72,14 @@
 - Унифицированный provider interface; Gemini Free primary и Groq Free fallback; лимиты запросов/токенов; health checks, quota tracking, circuit breaker и классификация ошибок.
 - Приёмка: тесты выбора/отказа/восстановления; исчерпание всех бесплатных квот безопасно приостанавливает задачу; платного fallback нет.
 
+#### Этап 4 — текущий прогресс (2026-12-05)
+
+- Hermes model routing настроен в соответствии с целевой цепочкой: Gemini `gemini-3.8-flash` — primary; Groq `openai/gpt-oss-20b` — первый fallback; Cloudflare Workers AI `@cf/zai-org/glm-4.7-flash` — второй fallback. Платный fallback не добавлялся.
+- Live fallback check после перестановки цепочки: Groq — PASS, Cloudflare Workers AI — PASS. Отдельная live-проверка Gemini вернула HTTP 429 (free-tier daily quota); авторизация настроена, но до сброса квоты primary будет переходить на fallback.
+- Hermes API Server после перезапуска отвечает HTTP 200 на localhost; текущий Quick Tunnel также отвечает HTTP 200. Gateway status показывает Gemini primary и зарегистрированный `api_server` platform.
+- Hermes MCP handshake повторно проверен: сервер Paperclip доступен, обнаружено 9 tools. В локальный allowlist Hermes добавлены `paperclip_pause_organization` и `paperclip_resume_organization`; исходный config сохранён в backup.
+- **Этап 4 частично выполнен, приёмка не закрыта.** В Paperclip ещё нет provider-level usage/token ledger, circuit breaker по отдельным провайдерам и автоматического восстановления Gemini после quota reset. Также требуется повторно подтвердить authenticated Worker preflight после последнего рестарта API Server; транспортная доступность уже подтверждена.
+
 ### Этап 5 — Autonomous Project Loop
 - Цель → анализ репозитория → требования/acceptance criteria → план → подзадачи → исполнение → тесты → repair loop → независимый review → финальная проверка.
 - Ограничить число циклов, время и квоты; сохранять checkpoint и полные доказательства.
