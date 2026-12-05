@@ -529,8 +529,8 @@ function buildTaskCancellationStatements(
       "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', CASE WHEN id = ? THEN ? ELSE 'Дочерняя задача отменена после отмены родительской задачи' END FROM tasks WHERE " + tree + " AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')" + guard
     ).bind(taskId, "Задача отменена администратором: " + reason, taskId, taskId, taskId, ...gateValues),
     env.DB.prepare(
-      "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')" + guard
-    ).bind(...gateValues)
+      "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id IN (SELECT assigned_agent_id FROM tasks WHERE " + tree + " AND assigned_agent_id IS NOT NULL) AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')" + guard
+    ).bind(taskId, taskId, taskId, ...gateValues)
   ];
 }
 
