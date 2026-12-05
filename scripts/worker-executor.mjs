@@ -75,35 +75,70 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
 
     let result;
     try {
-      const profileAllowed = /^\[repo-check\]/i.test(String(task.title || ""));
-      if (!profileAllowed) throw new Error("unsupported_profile: task title must start with [repo-check].");
+      const taskTitle = String(task.title || "");
+      const profile = /^\[repo-check\]/i.test(taskTitle)
+        ? "repo-check"
+        : /^\[repo-inspect\]/i.test(taskTitle)
+          ? "repo-inspect"
+          : null;
+      if (!profile) throw new Error("unsupported_profile: title must start with [repo-check] or [repo-inspect].");
       const commit = await runFixed("git", ["rev-parse", "HEAD"], 15000);
       if (commit.exit_code !== 0) throw new Error("commit_sha_unavailable");
       const commitSha = commit.output.trim().split(/\s+/).at(-1);
       if (!/^[a-f0-9]{40}$/i.test(commitSha)) throw new Error("commit_sha_invalid");
-      const install = await runFixed("pnpm", ["install", "--frozen-lockfile"]);
-      if (install.exit_code !== 0) {
-        const error = new Error("dependency_install_failed");
-        error.output = install.output;
-        error.timed_out = install.timed_out;
-        throw error;
+
+      if (profile === "repo-check") {
+        const install = await runFixed("pnpm", ["install", "--frozen-lockfile"]);
+        if (install.exit_code !== 0) {
+          const error = new Error("dependency_install_failed");
+          error.output = install.output;
+          error.timed_out = install.timed_out;
+          throw error;
+        }
+        const checks = await runFixed("pnpm", ["run", "check"]);
+        if (checks.exit_code !== 0) {
+          const error = new Error("repository_checks_failed");
+          error.output = checks.output;
+          error.timed_out = checks.timed_out;
+          throw error;
+        }
+        if (leaseLost) throw new Error("lease_lost");
+        result = { status: "succeeded", summary: JSON.stringify({
+          profile,
+          repository: EXPECTED_REPOSITORY,
+          ref: EXPECTED_REF,
+          commit_sha: commitSha,
+          commands: [commit, install, checks].map(({ command, exit_code }) => ({ command, exit_code })),
+          output_tail: [install.output, checks.output].join("\n").slice(-3000)
+        }) };
+      } else {
+        const branch = await runFixed("git", ["branch", "--show-current"], 15000);
+        const status = await runFixed("git", ["status", "--short"], 15000);
+        const recent = await runFixed("git", ["log", "-5", "--oneline", "--decorate=no"], 15000);
+        const files = await runFixed("git", ["ls-files"], 15000);
+        const diff = await runFixed("git", ["diff", "--stat"], 15000);
+        const inspection = [branch, status, recent, files, diff];
+        const failedCommand = inspection.find(item => item.exit_code !== 0);
+        if (failedCommand) {
+          const error = new Error("repository_inspection_failed");
+          error.output = failedCommand.output;
+          error.timed_out = failedCommand.timed_out;
+          throw error;
+        }
+        if (leaseLost) throw new Error("lease_lost");
+        result = { status: "succeeded", summary: JSON.stringify({
+          profile,
+          repository: EXPECTED_REPOSITORY,
+          ref: EXPECTED_REF,
+          commit_sha: commitSha,
+          branch: branch.output.trim().slice(0, 200),
+          working_tree_status: status.output.slice(-2000),
+          recent_commits: recent.output.slice(-2000),
+          tracked_files_tail: files.output.slice(-5000),
+          diff_stat: diff.output.slice(-2000),
+          commands: [commit, ...inspection].map(({ command, exit_code }) => ({ command, exit_code }))
+        }) };
       }
-      const checks = await runFixed("pnpm", ["run", "check"]);
-      if (checks.exit_code !== 0) {
-        const error = new Error("repository_checks_failed");
-        error.output = checks.output;
-        error.timed_out = checks.timed_out;
-        throw error;
-      }
-      if (leaseLost) throw new Error("lease_lost");
-      result = { status: "succeeded", summary: JSON.stringify({
-        profile: "repo-check",
-        repository: EXPECTED_REPOSITORY,
-        ref: EXPECTED_REF,
-        commit_sha: commitSha,
-        commands: [commit, install, checks].map(({ command, exit_code }) => ({ command, exit_code })),
-        output_tail: [install.output, checks.output].join("\n").slice(-3000)
-      }) };
     } catch (error) {
       const failureEvidence = String(error?.message || error) + "\n" + String(error?.output || "");
       const transientFailure = error?.timed_out === true || /\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|429|502|503|504)\b|socket hang up|temporary failure|network (connection|request) (failed|error)|rate limit/i.test(failureEvidence);
