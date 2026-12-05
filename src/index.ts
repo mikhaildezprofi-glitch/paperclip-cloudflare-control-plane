@@ -1633,7 +1633,7 @@ export default {
       ctx.waitUntil(env.PAPERCLIP_TICK_WORKFLOW.create({
         id: "scheduler-" + Math.floor(scheduledTime / 60_000),
         params: { scheduled_time: scheduledTime }
-      }).then(() => undefined).catch(() => undefined));
+      }).then(() => undefined).catch(() => runSchedulerTick(env)));
       return;
     }
     ctx.waitUntil(runSchedulerTick(env));
