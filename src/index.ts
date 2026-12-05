@@ -24,6 +24,7 @@ export interface Env {
   PAPERCLIP_ASSISTANT_TOKEN?: string;
   PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
   TASK_DISPATCH_QUEUE?: QueueBinding<TaskDispatchMessage>;
+  TASK_DISPATCH_QUEUE_ENABLED?: string;
 }
 
 interface QueueBinding<T> {
@@ -76,7 +77,7 @@ function makeId(): string {
 }
 
 async function enqueueTaskDispatch(env: Env, taskId: string): Promise<void> {
-  if (!env.TASK_DISPATCH_QUEUE) return;
+  if (env.TASK_DISPATCH_QUEUE_ENABLED !== "true" || !env.TASK_DISPATCH_QUEUE) return;
   try {
     await env.TASK_DISPATCH_QUEUE.send({ type: "task-dispatch", task_id: taskId, event_id: makeId() });
   } catch {
