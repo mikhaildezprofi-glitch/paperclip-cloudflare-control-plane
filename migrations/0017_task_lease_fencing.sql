@@ -12,7 +12,7 @@ AFTER INSERT ON tasks
 WHEN NEW.status = 'running' AND NEW.lease_token IS NULL
 BEGIN
   UPDATE tasks
-  SET lease_token = lower(hex(randomblob(16))),
+  SET lease_token = lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-a' || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
       lease_generation = CASE WHEN NEW.lease_generation < 1 THEN 1 ELSE NEW.lease_generation END
   WHERE id = NEW.id;
 END;
