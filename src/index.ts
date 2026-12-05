@@ -1155,6 +1155,11 @@ interface CoordinatorRunRow {
   hermes_run_id: string | null;
   status: "submitting" | "running" | "completed" | "failed" | "cancelled";
   output_text: string | null;
+  attempt_count?: number;
+  next_attempt_at?: string | null;
+  usage_json?: string | null;
+  provider_name?: string | null;
+  model_name?: string | null;
 }
 
 interface CoordinatorTaskRow extends CoordinatorTaskInput {
@@ -1169,46 +1174,93 @@ async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Pr
   ).bind(runId, owner).run();
 }
 
-// Retry transient plan failures; summary failures stay terminal to avoid replaying completed child work.
-async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: CoordinatorRunRow, owner: string, reason: string): Promise<void> {
-  const httpStatusMatch = reason.match(/(?:HTTP |http_)(\d{3})/);
+function mergeCoordinatorUsage(existingJson: string | null | undefined, incoming: HermesRunStatus["usage"] | undefined): string | null {
+  if (!incoming) return existingJson ?? null;
+  let existing: { input_tokens?: number; output_tokens?: number; total_tokens?: number } = {};
+  try {
+    existing = existingJson ? JSON.parse(existingJson) as typeof existing : {};
+  } catch {
+    existing = {};
+  }
+  const input = Math.max(0, Number(existing.input_tokens) || 0) + Math.max(0, Number(incoming.input_tokens) || 0);
+  const output = Math.max(0, Number(existing.output_tokens) || 0) + Math.max(0, Number(incoming.output_tokens) || 0);
+  const total = Math.max(0, Number(existing.total_tokens) || 0) + Math.max(0, Number(incoming.total_tokens) || 0);
+  return JSON.stringify({ input_tokens: input, output_tokens: output, total_tokens: total });
+}
+
+function mergeCoordinatorLabel(existing: string | null | undefined, incoming: string | undefined): string | null {
+  if (!incoming) return existing ?? null;
+  if (!existing) return incoming;
+  return existing === incoming ? existing : "multiple";
+}
+
+function isTransientCoordinatorFailure(reason: string): boolean {
+  const match = reason.match(/(?:HTTP |http_)(\\d{3})/);
+  const status = match ? Number(match[1]) : null;
+  return status === 429 || (status !== null && status >= 500) ||
+    /timeout|temporar|network|connection reset|econnreset|eai_again|rate limit/i.test(reason);
+}
+
+// Retry transient plan failures and one transient summary attempt without replaying completed children.
+async function failCoordinatorTask(
+  env: Env,
+  task: CoordinatorTaskRow,
+  run: CoordinatorRunRow,
+  owner: string,
+  reason: string,
+  runMetadata?: Pick<HermesRunStatus, "provider" | "model" | "usage">
+): Promise<void> {
+  const httpStatusMatch = reason.match(/(?:HTTP |http_)(\\d{3})/);
   const httpStatus = httpStatusMatch ? Number(httpStatusMatch[1]) : null;
-  const retryable = run.phase === "plan" &&
+  const retryablePlan = run.phase === "plan" &&
     task.attempts < task.max_attempts &&
     (httpStatus === null || httpStatus === 429 || httpStatus >= 500);
+  const retryableSummary = run.phase === "summary" &&
+    (run.attempt_count ?? 1) < 2 &&
+    isTransientCoordinatorFailure(reason);
+  const retryable = retryablePlan;
   const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
   const retryModifier = "+" + retryDelaySeconds + " seconds";
-  const resultingStatus = retryable ? "queued" : "failed";
-  const retryMessage = "Повтор " + (task.attempts + 1) + "/" + task.max_attempts + " запланирован с backoff после ошибки Hermes plan";
+  const resultingStatus = retryablePlan ? "queued" : retryableSummary ? "running" : "failed";
+  const retryMessage = retryableSummary
+    ? "Повтор Hermes summary запланирован через 15 секунд; завершённые подзадачи не запускаются повторно"
+    : "Повтор " + (task.attempts + 1) + "/" + task.max_attempts + " запланирован с backoff после ошибки Hermes plan";
+
+  const previous = await env.DB.prepare(
+    "SELECT provider_name, model_name, usage_json FROM coordinator_runs WHERE id = ?"
+  ).bind(run.id).first<{ provider_name: string | null; model_name: string | null; usage_json: string | null }>();
+  const mergedUsage = mergeCoordinatorUsage(previous?.usage_json, runMetadata?.usage);
+  const mergedProvider = mergeCoordinatorLabel(previous?.provider_name, runMetadata?.provider);
+  const mergedModel = mergeCoordinatorLabel(previous?.model_name, runMetadata?.model);
+
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE coordinator_runs SET status = 'failed', last_error = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status IN ('submitting', 'running')"
-    ).bind(reason.slice(0, 1000), run.id, owner),
+      "UPDATE coordinator_runs SET status = CASE WHEN ? = 1 THEN 'submitting' ELSE 'failed' END, last_error = ?, hermes_run_id = CASE WHEN ? = 1 THEN NULL ELSE hermes_run_id END, request_key = CASE WHEN ? = 1 THEN request_key || '-retry-' || CAST(attempt_count + 1 AS TEXT) ELSE request_key END, attempt_count = CASE WHEN ? = 1 THEN attempt_count + 1 ELSE attempt_count END, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+15 seconds') ELSE NULL END, provider_name = ?, model_name = ?, usage_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status IN ('submitting', 'running')"
+    ).bind(retryableSummary ? 1 : 0, reason.slice(0, 1000), retryableSummary ? 1 : 0, retryableSummary ? 1 : 0, retryableSummary ? 1 : 0, retryableSummary ? 1 : 0, mergedProvider, mergedModel, mergedUsage, run.id, owner),
     env.DB.prepare(
-      "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = NULL, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
-    ).bind(resultingStatus, retryable ? 1 : 0, retryable ? 1 : 0, retryModifier, task.id, task.attempts, run.id, owner),
+      "UPDATE tasks SET status = ?, assigned_agent_id = CASE WHEN ? = 1 THEN NULL ELSE assigned_agent_id END, lease_expires_at = CASE WHEN ? = 1 THEN NULL WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes') ELSE NULL END, next_attempt_at = CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ELSE NULL END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status IN ('failed', 'submitting') AND lease_owner = ?)"
+    ).bind(resultingStatus, retryablePlan ? 1 : 0, retryablePlan ? 1 : 0, retryableSummary ? 1 : 0, retryablePlan ? 1 : 0, retryModifier, task.id, task.attempts, run.id, owner),
     env.DB.prepare(
       "UPDATE agents SET status = 'idle', claim_token = NULL WHERE id = ? AND status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE assigned_agent_id = ? AND status = 'running')"
     ).bind(task.assigned_agent_id, task.assigned_agent_id),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = ? AND assigned_agent_id IS ?) AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'failed' AND lease_owner = ?)"
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = ? AND assigned_agent_id IS ?) AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status IN ('failed', 'submitting') AND lease_owner = ?)"
     ).bind(
       makeId(),
       task.id,
-      retryable ? "retry_scheduled" : "failed",
-      retryable ? retryMessage : "Hermes coordinator остановил задачу: " + reason.slice(0, 500),
+      retryablePlan ? "retry_scheduled" : retryableSummary ? "summary_retry_scheduled" : "failed",
+      retryablePlan || retryableSummary ? retryMessage : "Hermes coordinator остановил задачу: " + reason.slice(0, 500),
       task.id,
       resultingStatus,
-      retryable ? null : task.assigned_agent_id,
+      retryablePlan ? null : task.assigned_agent_id,
       run.id,
       owner
     ),
     env.DB.prepare(
-      "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'failed' AND lease_owner = ?"
+      "UPDATE coordinator_runs SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status IN ('failed', 'submitting') AND lease_owner = ?"
     ).bind(run.id, owner)
   ]);
 }
-
 async function finishCoordinatorRun(
   env: Env,
   task: CoordinatorTaskRow,
