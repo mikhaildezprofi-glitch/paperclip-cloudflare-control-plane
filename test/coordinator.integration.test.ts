@@ -1256,8 +1256,11 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const staleCronContext = createExecutionContext();
+        console.log("STALE_RACE_FIRST_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), staleCronContext);
+        console.log("STALE_RACE_FIRST_SCHEDULED");
         await staleAdmissionEntered;
+        console.log("STALE_RACE_ADMISSION_ENTERED");
 
         await env.DB.prepare(
           "UPDATE coordinator_runs SET lease_owner = 'replacement-owner', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds') WHERE id = ?"
