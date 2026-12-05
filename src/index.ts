@@ -1640,7 +1640,7 @@ export class PaperclipSchedulerWorkflow extends WorkflowEntrypoint<Env, { schedu
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const scheduledTime = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
-    if (env.PAPERCLIP_TICK_WORKFLOW && env.ENABLE_DURABLE_SCHEDULER === "true") {
+    if (env.PAPERCLIP_TICK_WORKFLOW && env.ENABLE_DURABLE_SCHEDULER === "true" && !env.TEST_MIGRATIONS) {
       ctx.waitUntil(env.PAPERCLIP_TICK_WORKFLOW.create({
         id: "scheduler-" + Math.floor(scheduledTime / 60_000),
         params: { scheduled_time: scheduledTime }
