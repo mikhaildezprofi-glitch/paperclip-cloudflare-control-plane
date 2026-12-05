@@ -634,6 +634,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ organization: { id, name } }, 201);
   }
 
+  // Organization pause stops new assignments; active leases finish normally.
   const organizationPauseMatch = url.pathname.match(/^\/api\/organizations\/([0-9a-f-]{36})\/pause$/i);
   if (request.method === "POST" && organizationPauseMatch) {
     const organizationId = organizationPauseMatch[1];
