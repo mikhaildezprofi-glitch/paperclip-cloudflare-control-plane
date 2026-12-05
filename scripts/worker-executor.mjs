@@ -105,8 +105,8 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
         output_tail: [install.output, checks.output].join("\n").slice(-3000)
       }) };
     } catch (error) {
-      const failureEvidence = String(error?.message || error) + "\\n" + String(error?.output || "");
-      const transientFailure = error?.timed_out === true || /\\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|429|502|503|504)\\b|socket hang up|temporary failure|network (connection|request) (failed|error)|rate limit/i.test(failureEvidence);
+      const failureEvidence = String(error?.message || error) + "\n" + String(error?.output || "");
+      const transientFailure = error?.timed_out === true || /\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|429|502|503|504)\b|socket hang up|temporary failure|network (connection|request) (failed|error)|rate limit/i.test(failureEvidence);
       result = { status: "failed", failure_class: transientFailure ? "transient" : "permanent", summary: JSON.stringify({
         profile: "repo-check",
         repository: EXPECTED_REPOSITORY,
