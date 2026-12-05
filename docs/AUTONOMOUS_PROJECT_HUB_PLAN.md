@@ -496,4 +496,6 @@ CI run `47445142053` — success.
 4. Hermes hosting: убрать зависимость от телефона/временного Quick Tunnel.
 5. Project Loop: безопасное repo inspection → plan → bounded task graph → allowlisted executor → result verification → summary; write operations остаются выключенными до отдельного review/approval layer.
 
-**Граница безопасности:** пока разрешён только read-only `repo-check`. Нет произвольного shell, автоматических commit/push/PR, merge или production deploy. `main` и production не изменять.
+- Добавлен второй allowlisted профиль `[repo-inspect]`: read-only inventory репозитория через фиксированные команды `git rev-parse`, `git branch`, `git status`, `git log -5`, `git ls-files`, `git diff --stat`. Профиль не устанавливает зависимости и не запускает task-provided commands; результат ограничен по размеру.
+- Оба профиля `[repo-check]` и `[repo-inspect]` маршрутизируются только на agent provider `github-actions`, в том числе при ручном assignment. Regression test покрывает scheduler и manual routing.
+**Граница безопасности:** разрешены только read-only профили `repo-check` и `repo-inspect`. Нет произвольного shell, автоматических commit/push/PR, merge или production deploy. `main` и production не изменять.
