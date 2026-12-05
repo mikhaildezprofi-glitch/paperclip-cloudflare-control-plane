@@ -27,7 +27,8 @@ async function api(path: string, method = "GET", body?: unknown, token = "integr
 
 async function runCron(): Promise<void> {
   const context = createExecutionContext();
-  await worker.scheduled({} as ScheduledController, env, context);
+  const schedulerEnv = { ...env, PAPERCLIP_TICK_WORKFLOW: undefined, TASK_DISPATCH_QUEUE: undefined } as unknown as Cloudflare.Env;
+  await worker.scheduled({} as ScheduledController, schedulerEnv, context);
   await waitOnExecutionContext(context);
 }
 
@@ -40,7 +41,8 @@ describe("Paperclip D1 and Hermes integration", () => {
       ack: () => { acknowledged += 1; },
       retry: () => { retried += 1; }
     };
-    await worker.queue({ messages: [message] } as unknown as MessageBatch<{ type: "task-dispatch"; task_id: string; event_id: string }>, env);
+    const queueEnv = { ...env, HERMES_API_URL: undefined, HERMES_API_KEY: undefined, PAPERCLIP_TICK_WORKFLOW: undefined, TASK_DISPATCH_QUEUE: undefined } as unknown as Cloudflare.Env;
+    await worker.queue({ messages: [message] } as unknown as MessageBatch<{ type: "task-dispatch"; task_id: string; event_id: string }>, queueEnv);
     expect(acknowledged).toBe(1);
     expect(retried).toBe(0);
   });
@@ -1308,7 +1310,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.batch(starvationSeeds);
 
       const starvationCronContext = createExecutionContext();
-      await worker.scheduled({} as ScheduledController, env, starvationCronContext);
+      await worker.scheduled({} as ScheduledController, { ...env, PAPERCLIP_TICK_WORKFLOW: undefined, TASK_DISPATCH_QUEUE: undefined } as unknown as Cloudflare.Env, starvationCronContext);
       await waitOnExecutionContext(starvationCronContext);
       const dispatchedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
