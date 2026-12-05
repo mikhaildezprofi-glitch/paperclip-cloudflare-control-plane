@@ -485,7 +485,7 @@ CI run `47445142053` — success.
 - После отмены следующий executor heartbeat возвращает `task_active: false`; поздний completion не может перевести отменённую задачу в успех.
 - Повторная REST-отмена безопасна и возвращает `already_cancelled`; отмена succeeded/failed задачи отклоняется.
 - Добавлен MCP tool `paperclip_cancel_task` с обязательным idempotency key. Повтор того же запроса возвращает сохранённый результат, повтор ключа с другим payload конфликтует через общую idempotency защиту.
-- CI run `47526525423` — success на commit `1c1612a2fa1ad50788cda29e9d27cc9bbeb9bb6e`; 51/51 tests passed. Test Worker deploy run `47526525425` — success. Следующий hardening commit `4a8230d1512e975ac1ddf33abdab24d70c0f42df` сужает agent cleanup до исполнителей дерева отменяемой задачи; CI/deploy для него ещё ожидаются.
+- CI run `47526525423` — success на commit `1c1612a2fa1ad50788cda29e9d27cc9bbeb9bb6e`; 51/51 tests passed. Test Worker deploy run `47526525425` — success. Hardening commit `4a8230d1512e975ac1ddf33abdab24d70c0f42df` сужает agent cleanup до исполнителей дерева отменяемой задачи; CI run `47526582801` и test Worker deploy run `47526582777` — success. Documentation CI run `47526612728` — success.
 
 ### Оставшиеся пункты Project Loop
 
