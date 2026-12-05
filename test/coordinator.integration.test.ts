@@ -1678,6 +1678,10 @@ describe("Paperclip D1 and Hermes integration", () => {
     const usage = JSON.parse(payload.result.content[0].text) as {
       daily_runs: number;
       daily_tokens: { input: number; output: number; total: number };
+      daily_token_limit: number;
+      daily_tokens_remaining: number;
+      token_limit_reached: boolean;
+      token_limit_enforced: boolean;
       provider_usage: Array<{ provider: string; model: string; total_tokens: number }>;
     };
     expect(usage.daily_runs).toBeGreaterThanOrEqual(1);
