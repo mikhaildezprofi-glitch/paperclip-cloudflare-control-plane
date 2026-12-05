@@ -30,7 +30,8 @@
     }
   ],
   "vars": {
-    "APP_ENV": "test"
+    "APP_ENV": "test",
+    "HERMES_DAILY_TOKEN_LIMIT": "100000"
   },
   "triggers": {
     "crons": [
