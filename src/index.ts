@@ -508,6 +508,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         { name: "paperclip_create_chat_thread", description: "Create a persistent chat thread in a Paperclip organization.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, title: { type: "string", maxLength: 200 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_send_chat_message", description: "Send a prompt into a Paperclip chat thread. This creates a queued task and stores both chat messages.", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, content: { type: "string", minLength: 1, maxLength: 10000 }, priority: { type: "integer", minimum: 1, maximum: 5 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["thread_id", "content", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_get_task_result", description: "Read a task status, event history, Hermes coordinator output and errors.", inputSchema: { type: "object", properties: { task_id: { type: "string" } }, required: ["task_id"], additionalProperties: false } },
+        { name: "paperclip_pause_organization", description: "Pause new task assignments for an organization. Already-running tasks continue until completion. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, reason: { type: "string", maxLength: 240 }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
+        { name: "paperclip_resume_organization", description: "Resume queued task assignments for a paused organization. Requires an idempotency key.", inputSchema: { type: "object", properties: { organization_id: { type: "string" }, idempotency_key: { type: "string", minLength: 8, maxLength: 128 } }, required: ["organization_id", "idempotency_key"], additionalProperties: false } },
         { name: "paperclip_check_hermes_preflight", description: "Run a read-only Hermes connectivity and safe-toolset preflight. Returns sanitized readiness details and never exposes credentials.", inputSchema: { type: "object", properties: {}, additionalProperties: false } }
       ]}
     });
@@ -589,6 +591,40 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
             env.DB.prepare("UPDATE assistant_threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ?)").bind(thread.id, taskId)
           ],
           "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
+        if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
+        data = outcome.data;
+      } else if (name === "paperclip_pause_organization" || name === "paperclip_resume_organization") {
+        const organizationId = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
+        if (!/^[0-9a-f-]{36}$/i.test(organizationId)) {
+          return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_organization_id_required" } }, 400);
+        }
+        const key = mcpIdempotencyKey(request, args);
+        if (!key) return json({ jsonrpc: "2.0", id, error: { code: -32602, message: "valid_idempotency_key_required" } }, 400);
+        const organization = await env.DB.prepare(
+          "SELECT id, paused_at FROM organizations WHERE id = ?"
+        ).bind(organizationId).first<{ id: string; paused_at: string | null }>();
+        if (!organization) return json({ jsonrpc: "2.0", id, error: { code: -32004, message: "organization_not_found" } }, 404);
+        const pause = name === "paperclip_pause_organization";
+        const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 240) || "Paused by assistant" : "Paused by assistant";
+        const responseData = pause
+          ? { organization: { id: organizationId, paused: true, already_paused: Boolean(organization.paused_at), pause_reason: reason, active_tasks_continue: true } }
+          : { organization: { id: organizationId, paused: false, was_paused: Boolean(organization.paused_at) } };
+        const outcome = await executeMcpIdempotent(
+          env,
+          name,
+          key,
+          await sha256Hex(JSON.stringify(pause ? [organizationId, reason] : [organizationId])),
+          responseData,
+          claimId => [
+            pause
+              ? env.DB.prepare("UPDATE organizations SET paused_at = COALESCE(paused_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), pause_reason = ? WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)").bind(reason, organizationId, name, key, claimId)
+              : env.DB.prepare("UPDATE organizations SET paused_at = NULL, pause_reason = NULL WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)").bind(organizationId, name, key, claimId)
+          ],
+          pause
+            ? "SELECT 1 FROM organizations WHERE id = ? AND paused_at IS NOT NULL"
+            : "SELECT 1 FROM organizations WHERE id = ? AND paused_at IS NULL",
+          [organizationId]
+        );
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
       } else if (name === "paperclip_check_hermes_preflight") {
