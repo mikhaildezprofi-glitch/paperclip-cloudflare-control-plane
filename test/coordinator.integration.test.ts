@@ -763,13 +763,28 @@ describe("Paperclip D1 and Hermes integration", () => {
       ]);
 
       await runCron();
-      const recoveredParent = await env.DB.prepare(
-        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
-      ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+      let recoveredParent = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(recoveredParent).toMatchObject({
+        status: "queued",
+        assigned_agent_id: null,
+        attempts: 1
+      });
+      expect(recoveredParent?.next_attempt_at).toBeTruthy();
+
+      await env.DB.prepare(
+        "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+      ).bind(expiredParentId).run();
+      await runCron();
+      recoveredParent = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
       expect(recoveredParent).toMatchObject({
         status: "running",
         assigned_agent_id: expiredCoordinatorPayload.agent.id,
-        attempts: 2
+        attempts: 2,
+        next_attempt_at: null
       });
       const expiredDescendants = await env.DB.prepare(
         "SELECT status FROM tasks WHERE id IN (?, ?) ORDER BY task_depth"
