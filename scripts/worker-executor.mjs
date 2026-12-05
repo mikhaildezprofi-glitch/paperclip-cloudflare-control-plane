@@ -36,6 +36,8 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
   if (!task) {
     console.log("No task is currently assigned to this executor.");
   } else {
+    const leaseToken = String(task.lease_token || "");
+    if (!/^[0-9a-f-]{36}$/i.test(leaseToken)) throw new Error("Assigned task did not include a valid lease token.");
     console.log(`Claimed assigned task ${task.id}; task content is treated as untrusted data.`);
     let heartbeatBusy = false;
     let leaseLost = false;
@@ -43,7 +45,7 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
       if (heartbeatBusy || leaseLost) return;
       heartbeatBusy = true;
       try {
-        const result = await api("/agent/heartbeat", { method: "POST" });
+        const result = await api("/agent/heartbeat", { method: "POST", headers: { "x-paperclip-lease-token": leaseToken } });
         if (result.alive !== true || result.task_active !== true) leaseLost = true;
       } catch {
         leaseLost = true;
@@ -159,7 +161,7 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
     } else {
       await api(`/agent/tasks/${encodeURIComponent(task.id)}/complete`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-paperclip-lease-token": leaseToken },
         body: JSON.stringify(result)
       });
       console.log(`Task ${task.id} completed with status ${result.status}.`);
