@@ -2217,7 +2217,7 @@ describe("Paperclip D1 and Hermes integration", () => {
           "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Token budget fixture', '', 2, 'succeeded', 0)"
         ).bind(seedTaskId, organizationId),
         env.DB.prepare(
-          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, provider_name, model_name, usage_json) VALUES (?, ?, 1, 'plan', ?, 'completed', 'groq', 'openai/gpt-oss-20b', ?)"
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, provider_name, model_name, usage_json, updated_at) VALUES (?, ?, 1, 'plan', ?, 'completed', 'groq', 'openai/gpt-oss-20b', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
         ).bind(seedRunId, seedTaskId, "token-budget-seed-" + seedTaskId, JSON.stringify({ input_tokens: 60000, output_tokens: 40000, total_tokens: 100000 }))
       ]);
 
