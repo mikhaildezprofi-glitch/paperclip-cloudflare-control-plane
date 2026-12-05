@@ -2024,6 +2024,7 @@ describe("Paperclip D1 and Hermes integration", () => {
   });
 
   it("records sanitized provider/model token usage and exposes a read-only daily ledger", async () => {
+    await env.DB.prepare("UPDATE coordinator_runs SET created_at = '2000-01-01T00:00:00.000Z', updated_at = '2000-01-01T00:00:00.000Z'").run();
     const organizationResponse = await api("/api/organizations", "POST", {
       name: "Model Usage Ledger Organization"
     });
