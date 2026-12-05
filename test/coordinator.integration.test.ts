@@ -512,7 +512,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
       expect(releasedWorker?.status).toBe("idle");
       const retryEvent = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND message LIKE '%повтор 1/3 запланирован с backoff%'"
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND instr(message, 'повтор 1/3 запланирован с backoff') > 0"
       ).bind(retryChildId).first<{ total: number }>();
       expect(retryEvent?.total).toBe(1);
       const exhaustedEvent = await env.DB.prepare(
