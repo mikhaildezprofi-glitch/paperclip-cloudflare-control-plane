@@ -16,6 +16,8 @@ export interface HermesRunStatus {
   status: "started" | "running" | "completed" | "failed" | "cancelled" | "incomplete" | "interrupted";
   output?: string;
   error?: string;
+  provider?: string;
+  model?: string;
   usage?: {
     input_tokens?: number;
     output_tokens?: number;
@@ -223,18 +225,31 @@ export function parseHermesRunStatus(value: unknown): HermesRunStatus | null {
   const usage = record.usage && typeof record.usage === "object"
     ? record.usage as Record<string, unknown>
     : undefined;
+  const providerValue = typeof record.provider === "string"
+    ? record.provider
+    : typeof record.provider_name === "string" ? record.provider_name : undefined;
+  const modelValue = typeof record.model === "string"
+    ? record.model
+    : typeof record.model_name === "string" ? record.model_name : undefined;
+  const safeLabel = (value: string | undefined, max: number): string | undefined =>
+    value && value.length <= max && /^[A-Za-z0-9._/@:+-]+$/.test(value) ? value : undefined;
+  const provider = safeLabel(providerValue, 64);
+  const model = safeLabel(modelValue, 128);
+  const safeTokenCount = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const safeUsage = usage ? {
+    ...(safeTokenCount(usage.input_tokens) !== undefined ? { input_tokens: safeTokenCount(usage.input_tokens) } : {}),
+    ...(safeTokenCount(usage.output_tokens) !== undefined ? { output_tokens: safeTokenCount(usage.output_tokens) } : {}),
+    ...(safeTokenCount(usage.total_tokens) !== undefined ? { total_tokens: safeTokenCount(usage.total_tokens) } : {})
+  } : undefined;
   return {
     run_id: record.run_id,
     status: record.status as HermesRunStatus["status"],
     ...(typeof record.output === "string" ? { output: record.output } : {}),
     ...(typeof record.error === "string" ? { error: record.error } : {}),
-    ...(usage ? {
-      usage: {
-        ...(typeof usage.input_tokens === "number" ? { input_tokens: usage.input_tokens } : {}),
-        ...(typeof usage.output_tokens === "number" ? { output_tokens: usage.output_tokens } : {}),
-        ...(typeof usage.total_tokens === "number" ? { total_tokens: usage.total_tokens } : {})
-      }
-    } : {})
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(safeUsage && Object.keys(safeUsage).length > 0 ? { usage: safeUsage } : {})
   };
 }
 
