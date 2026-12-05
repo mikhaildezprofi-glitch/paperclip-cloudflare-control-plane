@@ -1682,11 +1682,93 @@ describe("Paperclip D1 and Hermes integration", () => {
     };
     expect(usage.daily_runs).toBeGreaterThanOrEqual(1);
     expect(usage.daily_tokens).toMatchObject({ input: 120, output: 40, total: 160 });
+    expect(usage.daily_token_limit).toBe(100000);
+    expect(usage.daily_tokens_remaining).toBe(99840);
+    expect(usage.token_limit_reached).toBe(false);
+    expect(usage.token_limit_enforced).toBe(true);
     expect(usage.provider_usage).toContainEqual(expect.objectContaining({
       provider: "groq",
       model: "openai/gpt-oss-20b",
       total_tokens: 160
     }));
+  });
+
+  it("defers new Hermes work when the daily token budget is exhausted", async () => {
+    const originalFetch = globalThis.fetch;
+    let runRequests = 0;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/capabilities") {
+        return Response.json({ platform: "hermes-agent", model: "test-hermes", auth: { required: true }, features: { responses_api: true } });
+      }
+      if (url.pathname === "/v1/toolsets") {
+        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+      }
+      if (url.pathname === "/v1/runs" && init?.method === "POST") {
+        runRequests += 1;
+        return Response.json({ run_id: "unexpected_token_budget_run", status: "started" }, { status: 202 });
+      }
+      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
+    };
+
+    try {
+      await env.DB.prepare("UPDATE coordinator_runs SET created_at = '2000-01-01T00:00:00.000Z'").run();
+      const organizationResponse = await api("/api/organizations", "POST", {
+        name: "Hermes Token Budget Organization"
+      });
+      const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+      const organizationId = organizationPayload.organization.id;
+      const coordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Token Budget Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const coordinatorPayload = await coordinatorResponse.json() as { agent: { id: string } };
+
+      const seedTaskId = crypto.randomUUID();
+      const seedRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Token budget fixture', '', 2, 'succeeded', 0)"
+        ).bind(seedTaskId, organizationId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, provider_name, model_name, usage_json) VALUES (?, ?, 1, 'plan', ?, 'completed', 'groq', 'openai/gpt-oss-20b', ?)"
+        ).bind(seedRunId, seedTaskId, "token-budget-seed-" + seedTaskId, JSON.stringify({ input_tokens: 60000, output_tokens: 40000, total_tokens: 100000 }))
+      ]);
+
+      const taskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Task beyond the daily token budget",
+        description: "Must be deferred without calling Hermes.",
+        priority: 1
+      });
+      const taskPayload = await taskResponse.json() as { task: { id: string } };
+      const taskId = taskPayload.task.id;
+      const assignment = await api("/api/tasks/" + taskId + "/assign", "POST", {
+        agent_id: coordinatorPayload.agent.id
+      });
+      expect(assignment.status).toBe(200);
+
+      await runCron();
+      const deferred = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(deferred).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1 });
+      expect(deferred?.next_attempt_at).toBeTruthy();
+      expect(runRequests).toBe(0);
+
+      const deferredEvent = await env.DB.prepare(
+        "SELECT message FROM task_events WHERE task_id = ? AND event_type = 'deferred' ORDER BY created_at DESC LIMIT 1"
+      ).bind(taskId).first<{ message: string }>();
+      expect(deferredEvent?.message).toContain("100000 токенов");
+      const noCoordinatorRun = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
+      ).bind(taskId).first<{ total: number }>();
+      expect(noCoordinatorRun?.total).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
