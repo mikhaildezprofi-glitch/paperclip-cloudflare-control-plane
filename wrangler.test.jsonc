@@ -33,6 +33,21 @@
     "APP_ENV": "test",
     "HERMES_DAILY_TOKEN_LIMIT": "100000"
   },
+  "queues": {
+    "producers": [
+      { "queue": "paperclip-task-dispatch-test", "binding": "TASK_DISPATCH_QUEUE" }
+    ],
+    "consumers": [
+      {
+        "queue": "paperclip-task-dispatch-test",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "paperclip-task-dispatch-test-dlq",
+        "max_concurrency": 1
+      }
+    ]
+  },
   "workflows": [
     {
       "name": "paperclip-scheduler-tick",
