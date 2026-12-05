@@ -24,6 +24,7 @@ export interface Env {
   HERMES_DAILY_RUN_LIMIT?: string;
   PAPERCLIP_ASSISTANT_TOKEN?: string;
   PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
+  ENABLE_DURABLE_SCHEDULER?: string;
   TASK_DISPATCH_QUEUE?: QueueBinding<TaskDispatchMessage>;
   TASK_DISPATCH_QUEUE_ENABLED?: string;
 }
@@ -1639,7 +1640,7 @@ export class PaperclipSchedulerWorkflow extends WorkflowEntrypoint<Env, { schedu
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const scheduledTime = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
-    if (env.PAPERCLIP_TICK_WORKFLOW) {
+    if (env.PAPERCLIP_TICK_WORKFLOW && env.ENABLE_DURABLE_SCHEDULER === "true") {
       ctx.waitUntil(env.PAPERCLIP_TICK_WORKFLOW.create({
         id: "scheduler-" + Math.floor(scheduledTime / 60_000),
         params: { scheduled_time: scheduledTime }
