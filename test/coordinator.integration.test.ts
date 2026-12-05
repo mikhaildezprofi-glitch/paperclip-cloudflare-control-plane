@@ -1271,7 +1271,13 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const staleCronContext = createExecutionContext();
-        await worker.scheduled({} as ScheduledController, schedulerTestEnv(), staleCronContext);
+        const staleSchedulerEnv = new Proxy(schedulerTestEnv(), {
+          get(target, property, receiver) {
+            if (property === "HERMES_DAILY_RUN_LIMIT") return "1000";
+            return Reflect.get(target, property, receiver);
+          }
+        }) as Cloudflare.Env;
+        await worker.scheduled({} as ScheduledController, staleSchedulerEnv, staleCronContext);
         await staleAdmissionEntered;
 
         await env.DB.prepare(
@@ -1358,7 +1364,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-  }, 60000);
+  }, 20000);
 
   it("routes [repo-check] tasks to the GitHub Actions worker instead of older external workers", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
