@@ -275,7 +275,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   ]);
 
   const coordinatorCandidate = await env.DB.prepare(
-    "SELECT 1 AS available FROM tasks JOIN agents ON agents.organization_id = tasks.organization_id AND agents.role = 'coordinator' AND agents.status = 'idle' AND agents.claim_token IS NULL WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND tasks.task_depth = 0 AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running') LIMIT 1"
+    "SELECT 1 AS available FROM tasks JOIN agents ON agents.organization_id = tasks.organization_id AND agents.role = 'coordinator' AND agents.status = 'idle' AND agents.claim_token IS NULL WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND tasks.task_depth = 0 AND EXISTS (SELECT 1 FROM organizations WHERE organizations.id = tasks.organization_id AND organizations.paused_at IS NULL) AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running') LIMIT 1"
   ).first<{ available: number }>();
   let coordinatorReady = false;
   if (coordinatorCandidate && env.HERMES_API_URL && env.HERMES_API_KEY) {
@@ -287,7 +287,7 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
   }
 
   const queued = await env.DB.prepare(
-    "SELECT id, organization_id, title, task_depth FROM (SELECT tasks.id, tasks.organization_id, tasks.title, tasks.task_depth, tasks.priority, tasks.created_at, organizations.last_dispatched_at, ROW_NUMBER() OVER (PARTITION BY tasks.organization_id ORDER BY tasks.priority ASC, tasks.created_at ASC) AS org_rank FROM tasks JOIN organizations ON organizations.id = tasks.organization_id WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND (tasks.next_attempt_at IS NULL OR tasks.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND (tasks.task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND (substr(tasks.title, 1, 12) <> '[repo-check]' OR agents.provider = 'github-actions') AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running'))) AS eligible WHERE org_rank = 1 ORDER BY priority ASC, COALESCE(last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, created_at ASC LIMIT 10"
+    "SELECT id, organization_id, title, task_depth FROM (SELECT tasks.id, tasks.organization_id, tasks.title, tasks.task_depth, tasks.priority, tasks.created_at, organizations.last_dispatched_at, ROW_NUMBER() OVER (PARTITION BY tasks.organization_id ORDER BY tasks.priority ASC, tasks.created_at ASC) AS org_rank FROM tasks JOIN organizations ON organizations.id = tasks.organization_id WHERE tasks.status = 'queued' AND tasks.assigned_agent_id IS NULL AND organizations.paused_at IS NULL AND (tasks.next_attempt_at IS NULL OR tasks.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND (tasks.task_depth > 0 OR ? = 1) AND EXISTS (SELECT 1 FROM agents WHERE agents.organization_id = tasks.organization_id AND agents.status = 'idle' AND agents.claim_token IS NULL AND agents.role = CASE WHEN tasks.task_depth = 0 THEN 'coordinator' ELSE 'worker' END AND (substr(tasks.title, 1, 12) <> '[repo-check]' OR agents.provider = 'github-actions') AND NOT EXISTS (SELECT 1 FROM tasks AS active WHERE active.assigned_agent_id = agents.id AND active.status = 'running'))) AS eligible WHERE org_rank = 1 ORDER BY priority ASC, COALESCE(last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, created_at ASC LIMIT 10"
   ).bind(coordinatorReady ? 1 : 0).all<{ id: string; organization_id: string; title: string; task_depth: number }>();
 
   let assigned = 0;
@@ -517,7 +517,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       const args = params.arguments && typeof params.arguments === "object" ? params.arguments as JsonRecord : {};
       let data: unknown;
       if (name === "paperclip_list_organizations") {
-        const result = await env.DB.prepare("SELECT id, name, created_at FROM organizations ORDER BY created_at DESC LIMIT 100").all();
+        const result = await env.DB.prepare("SELECT id, name, created_at, last_dispatched_at, paused_at, pause_reason FROM organizations ORDER BY created_at DESC LIMIT 100").all();
         data = { organizations: result.results ?? [] };
       } else if (name === "paperclip_list_tasks") {
         const org = typeof args.organization_id === "string" ? args.organization_id : "";
@@ -634,6 +634,54 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ organization: { id, name } }, 201);
   }
 
+  const organizationPauseMatch = url.pathname.match(/^\/api\/organizations\/([0-9a-f-]{36})\/pause$/i);
+  if (request.method === "POST" && organizationPauseMatch) {
+    const organizationId = organizationPauseMatch[1];
+    const organization = await env.DB.prepare(
+      "SELECT id, paused_at FROM organizations WHERE id = ?"
+    ).bind(organizationId).first<{ id: string; paused_at: string | null }>();
+    if (!organization) return json({ error: "organization_not_found" }, 404);
+    const body = await readJson(request);
+    const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 240) : "Paused by administrator";
+    const [active, queued] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'running'").bind(organizationId).first<{ total: number }>(),
+      env.DB.prepare("SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND assigned_agent_id IS NULL").bind(organizationId).first<{ total: number }>()
+    ]);
+    await env.DB.prepare(
+      "UPDATE organizations SET paused_at = COALESCE(paused_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), pause_reason = ? WHERE id = ?"
+    ).bind(reason || "Paused by administrator", organizationId).run();
+    return json({
+      paused: true,
+      already_paused: Boolean(organization.paused_at),
+      organization_id: organizationId,
+      active_tasks_continue: true,
+      active_tasks: active?.total ?? 0,
+      queued_tasks: queued?.total ?? 0,
+      pause_reason: reason || "Paused by administrator"
+    });
+  }
+
+  const organizationResumeMatch = url.pathname.match(/^\/api\/organizations\/([0-9a-f-]{36})\/resume$/i);
+  if (request.method === "POST" && organizationResumeMatch) {
+    const organizationId = organizationResumeMatch[1];
+    const organization = await env.DB.prepare(
+      "SELECT id, paused_at FROM organizations WHERE id = ?"
+    ).bind(organizationId).first<{ id: string; paused_at: string | null }>();
+    if (!organization) return json({ error: "organization_not_found" }, 404);
+    await env.DB.prepare(
+      "UPDATE organizations SET paused_at = NULL, pause_reason = NULL WHERE id = ?"
+    ).bind(organizationId).run();
+    const queued = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND assigned_agent_id IS NULL"
+    ).bind(organizationId).first<{ total: number }>();
+    return json({
+      paused: false,
+      was_paused: Boolean(organization.paused_at),
+      organization_id: organizationId,
+      queued_tasks_ready: queued?.total ?? 0
+    });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/agents") {
     const result = await env.DB.prepare(
       "SELECT id, organization_id, name, role, provider, status, created_at FROM agents ORDER BY created_at DESC LIMIT 100"
@@ -699,7 +747,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/queue") {
     const result = await env.DB.prepare(
-      "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.next_attempt_at, t.created_at FROM tasks t JOIN organizations o ON o.id = t.organization_id WHERE t.status = 'queued' AND t.assigned_agent_id IS NULL AND (t.next_attempt_at IS NULL OR t.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ORDER BY t.priority ASC, COALESCE(o.last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, t.created_at ASC LIMIT 100"
+      "SELECT t.id, t.organization_id, t.title, t.description, t.priority, t.next_attempt_at, t.created_at FROM tasks t JOIN organizations o ON o.id = t.organization_id WHERE t.status = 'queued' AND t.assigned_agent_id IS NULL AND o.paused_at IS NULL AND (t.next_attempt_at IS NULL OR t.next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ORDER BY t.priority ASC, COALESCE(o.last_dispatched_at, '1970-01-01T00:00:00.000Z') ASC, t.created_at ASC LIMIT 100"
     ).all();
     return json({ queue: result.results ?? [] });
   }
@@ -711,9 +759,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!agentId) return json({ error: "invalid_agent_id" }, 400);
 
     const task = await env.DB.prepare(
-      "SELECT id, organization_id, title, status, assigned_agent_id, task_depth, next_attempt_at FROM tasks WHERE id = ?"
-    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; title: string; status: string; assigned_agent_id: string | null; task_depth: number; next_attempt_at: string | null }>();
+      "SELECT tasks.id, tasks.organization_id, tasks.title, tasks.status, tasks.assigned_agent_id, tasks.task_depth, tasks.next_attempt_at, organizations.paused_at AS organization_paused_at FROM tasks JOIN organizations ON organizations.id = tasks.organization_id WHERE tasks.id = ?"
+    ).bind(assignMatch[1]).first<{ id: string; organization_id: string; title: string; status: string; assigned_agent_id: string | null; task_depth: number; next_attempt_at: string | null; organization_paused_at: string | null }>();
     if (!task) return json({ error: "task_not_found" }, 404);
+    if (task.organization_paused_at) return json({ error: "organization_paused" }, 409);
     if (task.status !== "queued" || task.assigned_agent_id) {
       return json({ error: "task_not_assignable" }, 409);
     }
