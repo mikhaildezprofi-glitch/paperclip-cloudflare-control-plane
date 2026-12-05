@@ -1141,6 +1141,7 @@ async function stopCoordinatorForDailyLimit(env: Env, task: CoordinatorTaskRow):
   ]);
 }
 
+// Aggregate only sanitized provider/model labels and validated token counters; never persist prompts or credentials.
 async function getHermesUsage(env: Env): Promise<JsonRecord> {
   const [totals, providers, recent] = await Promise.all([
     env.DB.prepare(
