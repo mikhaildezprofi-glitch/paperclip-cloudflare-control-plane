@@ -23,6 +23,17 @@ export interface Env {
   HERMES_DAILY_TOKEN_LIMIT?: string;
   PAPERCLIP_ASSISTANT_TOKEN?: string;
   PAPERCLIP_TICK_WORKFLOW?: WorkflowBinding<{ scheduled_time: number }>;
+  TASK_DISPATCH_QUEUE?: QueueBinding<TaskDispatchMessage>;
+}
+
+interface QueueBinding<T> {
+  send(message: T): Promise<void>;
+}
+
+interface TaskDispatchMessage {
+  type: "task-dispatch";
+  task_id: string;
+  event_id: string;
 }
 
 interface WorkflowBinding<T> {
@@ -62,6 +73,15 @@ function isAuthorized(request: Request, env: Env): boolean {
 
 function makeId(): string {
   return crypto.randomUUID();
+}
+
+async function enqueueTaskDispatch(env: Env, taskId: string): Promise<void> {
+  if (!env.TASK_DISPATCH_QUEUE) return;
+  try {
+    await env.TASK_DISPATCH_QUEUE.send({ type: "task-dispatch", task_id: taskId, event_id: makeId() });
+  } catch {
+    // D1 is authoritative; the minute scheduler remains the durable recovery path.
+  }
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -625,6 +645,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
+        await enqueueTaskDispatch(env, taskId);
       } else if (name === "paperclip_create_chat_thread") {
         const org = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         const title = typeof args.title === "string" ? args.title.trim().slice(0, 200) : "ChatGPT";
@@ -896,6 +917,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     } catch {
       return json({ error: "task_creation_failed" }, 400);
     }
+    await enqueueTaskDispatch(env, id);
     return json({ task: { id, organization_id: organizationId, title, description, priority, status: "queued" } }, 201);
   }
 
@@ -1615,6 +1637,17 @@ export default {
       return;
     }
     ctx.waitUntil(runSchedulerTick(env));
+  },
+
+  async queue(batch: MessageBatch<TaskDispatchMessage>, env: Env): Promise<void> {
+    const messages = batch.messages;
+    if (messages.length === 0) return;
+    try {
+      await runSchedulerTick(env);
+      for (const message of messages) message.ack();
+    } catch {
+      for (const message of messages) message.retry();
+    }
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
