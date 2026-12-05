@@ -1388,6 +1388,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     });
     const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
     const organizationId = organizationPayload.organization.id;
+    const mcpEnv = { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" } as unknown as Cloudflare.Env;
     const mcpCall = async (name: string, args: Record<string, unknown>) => {
       const response = await worker.fetch(new Request("https://example.test/mcp", {
         method: "POST",
@@ -1396,7 +1397,7 @@ describe("Paperclip D1 and Hermes integration", () => {
           "content-type": "application/json"
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
-      }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+      }), mcpEnv);
       expect(response.status).toBe(200);
       const payload = await response.json() as { result: { content: Array<{ text: string }> } };
       return JSON.parse(payload.result.content[0].text) as Record<string, unknown>;
