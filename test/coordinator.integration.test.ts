@@ -593,6 +593,93 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
       expect(cancellationEvents?.total).toBe(3);
 
+      // Admin cancellation must cascade through the task tree and stop future executor heartbeats.
+      const adminCancelOrgResponse = await api("/api/organizations", "POST", { name: "Admin Task Cancellation Org" });
+      const adminCancelOrg = await adminCancelOrgResponse.json() as { organization: { id: string } };
+      const adminCancelCoordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: adminCancelOrg.organization.id,
+        name: "Admin Cancel Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const adminCancelCoordinator = await adminCancelCoordinatorResponse.json() as { agent: { id: string; agent_token?: string } };
+      const adminCancelWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: adminCancelOrg.organization.id,
+        name: "Admin Cancel Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const adminCancelWorker = await adminCancelWorkerResponse.json() as { agent: { id: string }; agent_token: string };
+      const adminRootId = crypto.randomUUID();
+      const adminChildId = crypto.randomUUID();
+      const adminGrandchildId = crypto.randomUUID();
+      const adminRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(adminCancelCoordinator.agent.id),
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(adminCancelWorker.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Admin cancel root', '', 2, 'running', ?, 0, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(adminRootId, adminCancelOrg.organization.id, adminCancelCoordinator.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Admin cancel child', '', 2, 'running', ?, ?, 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(adminChildId, adminCancelOrg.organization.id, adminCancelWorker.agent.id, adminRootId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Admin cancel grandchild', '', 2, 'queued', ?, 2)"
+        ).bind(adminGrandchildId, adminCancelOrg.organization.id, adminChildId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, lease_owner, lease_expires_at) VALUES (?, ?, 1, 'plan', ?, 'running', 'admin-cancel-owner', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))"
+        ).bind(adminRunId, adminRootId, "admin-cancel-" + adminRootId)
+      ]);
+
+      const unauthorizedCancel = await worker.fetch(new Request("https://paperclip.test/api/tasks/" + adminRootId + "/cancel", {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token", "content-type": "application/json" },
+        body: JSON.stringify({ reason: "unauthorized attempt" })
+      }), env);
+      expect(unauthorizedCancel.status).toBe(401);
+
+      const adminCancelResponse = await api("/api/tasks/" + adminRootId + "/cancel", "POST", { reason: "user requested stop" });
+      expect(adminCancelResponse.status).toBe(200);
+      expect(await adminCancelResponse.json()).toMatchObject({
+        cancelled: true,
+        task_id: adminRootId,
+        already_cancelled: false,
+        descendants_cancelled: 2,
+        active_executor_stopped_by_lease: true
+      });
+      const adminCancelledTree = await env.DB.prepare(
+        "SELECT id, status FROM tasks WHERE id IN (?, ?, ?) ORDER BY task_depth"
+      ).bind(adminRootId, adminChildId, adminGrandchildId).all<{ id: string; status: string }>();
+      expect(adminCancelledTree.results).toHaveLength(3);
+      expect(adminCancelledTree.results?.every(item => item.status === "cancelled")).toBe(true);
+      const adminCancelledRun = await env.DB.prepare(
+        "SELECT status, lease_owner, lease_expires_at FROM coordinator_runs WHERE id = ?"
+      ).bind(adminRunId).first<{ status: string; lease_owner: string | null; lease_expires_at: string | null }>();
+      expect(adminCancelledRun).toMatchObject({ status: "cancelled", lease_owner: null, lease_expires_at: null });
+      const adminCancelAgents = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id IN (?, ?) ORDER BY id"
+      ).bind(adminCancelCoordinator.agent.id, adminCancelWorker.agent.id).all<{ status: string }>();
+      expect(adminCancelAgents.results?.every(item => item.status === "idle")).toBe(true);
+      const adminCancelEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
+      ).bind(adminRootId, adminChildId, adminGrandchildId).first<{ total: number }>();
+      expect(adminCancelEvents?.total).toBe(3);
+
+      const heartbeatAfterCancel = await worker.fetch(new Request("https://paperclip.test/agent/heartbeat", {
+        method: "POST",
+        headers: { authorization: "Bearer " + adminCancelWorker.agent_token }
+      }), env);
+      expect(heartbeatAfterCancel.status).toBe(200);
+      expect(await heartbeatAfterCancel.json()).toMatchObject({ alive: true, task_active: false });
+
+      const adminCancelReplay = await api("/api/tasks/" + adminRootId + "/cancel", "POST", { reason: "duplicate request" });
+      expect(adminCancelReplay.status).toBe(200);
+      expect(await adminCancelReplay.json()).toMatchObject({ cancelled: true, already_cancelled: true });
+      const adminCancelEventCountAfterReplay = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
+      ).bind(adminRootId, adminChildId, adminGrandchildId).first<{ total: number }>();
+      expect(adminCancelEventCountAfterReplay?.total).toBe(3);
+
       // A stale working agent without an active task must not receive a task from a failed claim.
       const staleAgentOrgResponse = await api("/api/organizations", "POST", { name: "Stale Agent Claim Org" });
       const staleAgentOrgPayload = await staleAgentOrgResponse.json() as { organization: { id: string } };
@@ -1444,6 +1531,70 @@ describe("Paperclip D1 and Hermes integration", () => {
       "SELECT paused_at, pause_reason FROM organizations WHERE id = ?"
     ).bind(organizationId).first<{ paused_at: string | null; pause_reason: string | null }>();
     expect(resumedState).toMatchObject({ paused_at: null, pause_reason: null });
+  });
+
+  it("exposes idempotent MCP task cancellation with descendant cascade", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", { name: "MCP Task Cancellation Org" });
+    const organization = await organizationResponse.json() as { organization: { id: string } };
+    const taskResponse = await api("/api/tasks", "POST", {
+      organization_id: organization.organization.id,
+      title: "MCP cancellation root",
+      description: "Cancel this task and its descendants.",
+      priority: 2
+    });
+    const taskPayload = await taskResponse.json() as { task: { id: string } };
+    const rootId = taskPayload.task.id;
+    const childId = crypto.randomUUID();
+    const grandchildId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'MCP cancellation child', '', 2, 'queued', ?, 1)"
+      ).bind(childId, organization.organization.id, rootId),
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'MCP cancellation grandchild', '', 2, 'queued', ?, 2)"
+      ).bind(grandchildId, organization.organization.id, childId)
+    ]);
+
+    const mcpEnv = { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-cancel-test-secret" } as unknown as Cloudflare.Env;
+    const mcpCancel = async (args: Record<string, unknown>) => {
+      const response = await worker.fetch(new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer mcp-cancel-test-secret",
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "paperclip_cancel_task", arguments: args } })
+      }), mcpEnv);
+      return { response, payload: await response.json() as { result?: { content: Array<{ text: string }> }; error?: { message: string } } };
+    };
+    const args = {
+      task_id: rootId,
+      reason: "cancelled by coordinator",
+      idempotency_key: "cancel-task-" + rootId.slice(0, 8)
+    };
+    const first = await mcpCancel(args);
+    expect(first.response.status).toBe(200);
+    const firstData = JSON.parse(first.payload.result!.content[0].text) as Record<string, unknown>;
+    expect(firstData).toMatchObject({
+      cancelled: true,
+      task_id: rootId,
+      already_cancelled: false,
+      descendants_cancelled: 2
+    });
+    const replay = await mcpCancel(args);
+    expect(replay.response.status).toBe(200);
+    const replayData = JSON.parse(replay.payload.result!.content[0].text) as Record<string, unknown>;
+    expect(replayData).toEqual(firstData);
+
+    const tree = await env.DB.prepare(
+      "SELECT id, status FROM tasks WHERE id IN (?, ?, ?)"
+    ).bind(rootId, childId, grandchildId).all<{ id: string; status: string }>();
+    expect(tree.results).toHaveLength(3);
+    expect(tree.results?.every(item => item.status === "cancelled")).toBe(true);
+    const eventCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
+    ).bind(rootId, childId, grandchildId).first<{ total: number }>();
+    expect(eventCount?.total).toBe(3);
   });
 
   it("retries explicit worker failures with bounded backoff and deduplicated events", async () => {
