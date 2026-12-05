@@ -1164,13 +1164,13 @@ async function stopCoordinatorForDailyLimit(
 async function getHermesUsage(env: Env): Promise<JsonRecord> {
   const [totals, providers, recent] = await Promise.all([
     env.DB.prepare(
-      "SELECT COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.input_tokens') AS INTEGER)), 0) AS input_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.output_tokens') AS INTEGER)), 0) AS output_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+      "SELECT COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.input_tokens') AS INTEGER)), 0) AS input_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.output_tokens') AS INTEGER)), 0) AS output_tokens, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL"
     ).first<{ requests: number; input_tokens: number; output_tokens: number; total_tokens: number }>(),
     env.DB.prepare(
-      "SELECT COALESCE(provider_name, 'unknown') AS provider, COALESCE(model_name, 'unknown') AS model, COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') GROUP BY provider_name, model_name ORDER BY requests DESC LIMIT 20"
+      "SELECT COALESCE(provider_name, 'unknown') AS provider, COALESCE(model_name, 'unknown') AS model, COUNT(*) AS requests, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS total_tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL GROUP BY provider_name, model_name ORDER BY requests DESC LIMIT 20"
     ).all(),
     env.DB.prepare(
-      "SELECT task_id, phase, status, provider_name, model_name, usage_json, created_at FROM coordinator_runs ORDER BY created_at DESC LIMIT 20"
+      "SELECT task_id, phase, status, provider_name, model_name, usage_json, created_at, updated_at FROM coordinator_runs ORDER BY updated_at DESC LIMIT 20"
     ).all()
   ]);
   const requests = totals?.requests ?? 0;
@@ -1249,14 +1249,14 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       // new Hermes runs in the same UTC day.
       const tokenLimit = hermesDailyTokenLimit(env);
       await env.DB.prepare(
-        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? AND (SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COUNT(*) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? AND (SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
       ).bind(id, task.id, task.attempts, phase, requestKey, HERMES_DAILY_RUN_LIMIT, tokenLimit).run();
       run = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
       if (!run) {
         const usage = await env.DB.prepare(
-          "SELECT COUNT(*) AS runs, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS tokens FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+          "SELECT COUNT(*) AS runs, COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) AS tokens FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL"
         ).first<{ runs: number; tokens: number }>();
         await stopCoordinatorForDailyLimit(
           env,
