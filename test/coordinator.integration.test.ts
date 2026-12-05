@@ -8,6 +8,11 @@ const worker = workerModule as unknown as {
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext): Promise<void>;
 };
 
+async function leaseHeaders(taskId: string): Promise<Record<string, string>> {
+  const row = await env.DB.prepare("SELECT lease_token FROM tasks WHERE id = ?").bind(taskId).first<{ lease_token: string | null }>();
+  return { "x-paperclip-lease-token": row?.lease_token ?? "" };
+}
+
 async function api(path: string, method = "GET", body?: unknown, token = "integration-admin-token"): Promise<Response> {
   return worker.fetch(new Request("https://paperclip.test" + path, {
     method,
@@ -351,7 +356,8 @@ describe("Paperclip D1 and Hermes integration", () => {
         method: "POST",
         headers: {
           authorization: "Bearer " + workerPayload.agent_token,
-          "content-type": "application/json"
+          "content-type": "application/json",
+          ...(await leaseHeaders(child?.id ?? ""))
         },
         body: JSON.stringify({ status: "succeeded", summary: "Проверка завершена успешно" })
       }), env);
@@ -1678,11 +1684,12 @@ describe("Paperclip D1 and Hermes integration", () => {
       env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(workerPayload.agent.id)
     ]);
 
-    const failTask = () => worker.fetch(new Request("https://paperclip.test/agent/tasks/" + taskId + "/complete", {
+    const failTask = async () => worker.fetch(new Request("https://paperclip.test/agent/tasks/" + taskId + "/complete", {
       method: "POST",
       headers: {
         authorization: "Bearer " + workerPayload.agent_token,
-        "content-type": "application/json"
+        "content-type": "application/json",
+        ...(await leaseHeaders(taskId))
       },
       body: JSON.stringify({ status: "failed", failure_class: "transient", summary: "simulated transient executor failure" })
     }), env);
@@ -1770,7 +1777,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       "https://paperclip.test/agent/tasks/" + taskId + "/complete",
       {
         method: "POST",
-        headers: { authorization: "Bearer " + worker.agent_token, "content-type": "application/json" },
+        headers: { authorization: "Bearer " + worker.agent_token, "content-type": "application/json", ...(await leaseHeaders(taskId)) },
         body: JSON.stringify(body)
       }
     ), env);
@@ -1890,7 +1897,7 @@ describe("Paperclip D1 and Hermes integration", () => {
         "https://paperclip.test/agent/tasks/" + child!.id + "/complete",
         {
           method: "POST",
-          headers: { authorization: "Bearer " + worker.agent_token, "content-type": "application/json" },
+          headers: { authorization: "Bearer " + worker.agent_token, "content-type": "application/json", ...(await leaseHeaders(child!.id)) },
           body: JSON.stringify({ status: "succeeded", summary: "Child completed successfully." })
         }
       ), env);
