@@ -1178,18 +1178,12 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const firstCronContext = createExecutionContext();
-        console.log("CRON_RACE_FIRST_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), firstCronContext);
-        console.log("CRON_RACE_FIRST_SCHEDULED");
         await admissionEntered;
-        console.log("CRON_RACE_ADMISSION_ENTERED");
 
         const secondCronContext = createExecutionContext();
-        console.log("CRON_RACE_SECOND_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), secondCronContext);
-        console.log("CRON_RACE_SECOND_SCHEDULED");
         await waitOnExecutionContext(secondCronContext);
-        console.log("CRON_RACE_SECOND_DONE");
 
         expect(concurrentAdmissionCount).toBe(1);
         const activeRunLease = await env.DB.prepare(
@@ -1198,10 +1192,8 @@ describe("Paperclip D1 and Hermes integration", () => {
         expect(activeRunLease?.lease_owner).toBeTruthy();
         expect(activeRunLease?.status).toBe("submitting");
 
-        console.log("CRON_RACE_RESOLVE_FIRST");
         resolveAdmission(Response.json({ run_id: "run_cronrace01", status: "started" }, { status: 202 }));
         await waitOnExecutionContext(firstCronContext);
-        console.log("CRON_RACE_FIRST_DONE");
 
         const committedCronRun = await env.DB.prepare(
           "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
@@ -1222,7 +1214,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       // A delayed admission response from a superseded lease owner must not commit.
       await env.DB.prepare(
-        "UPDATE coordinator_runs SET status = 'submitting', hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?"
+        "UPDATE coordinator_runs SET status = 'submitting', hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL, next_attempt_at = NULL WHERE id = ?"
       ).bind(cronRaceRunId).run();
 
       let markStaleAdmissionEntered!: () => void;
@@ -1256,11 +1248,8 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const staleCronContext = createExecutionContext();
-        console.log("STALE_RACE_FIRST_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), staleCronContext);
-        console.log("STALE_RACE_FIRST_SCHEDULED");
         await staleAdmissionEntered;
-        console.log("STALE_RACE_ADMISSION_ENTERED");
 
         await env.DB.prepare(
           "UPDATE coordinator_runs SET lease_owner = 'replacement-owner', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds') WHERE id = ?"
