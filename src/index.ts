@@ -895,7 +895,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: "task_already_terminal", status: task.status }, 409);
     }
     const cancellation = await env.DB.batch(buildTaskCancellationStatements(env, taskId, reason));
-    if ((cancellation[1]?.meta?.changes ?? 0) !== 1) {
+    if ((cancellation[1]?.meta?.changes ?? 0) < 1) {
       const latest = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?").bind(taskId).first<{ status: string }>();
       if (latest?.status === "cancelled") return json({ cancelled: true, task_id: taskId, already_cancelled: true, descendants_cancelled: 0 });
       return json({ error: "task_cancel_conflict", status: latest?.status ?? "missing" }, 409);
