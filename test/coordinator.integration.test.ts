@@ -1170,7 +1170,8 @@ describe("Paperclip D1 and Hermes integration", () => {
         if (url.pathname === "/v1/runs" && init?.method === "POST") {
           concurrentAdmissionCount += 1;
           markAdmissionEntered();
-          return delayedAdmission;
+          if (concurrentAdmissionCount === 1) return delayedAdmission;
+          return Response.json({ run_id: "unexpected_duplicate_admission", status: "started" }, { status: 202 });
         }
         return Response.json({ error: "unexpected_concurrency_test_request", path: url.pathname }, { status: 500 });
       };
