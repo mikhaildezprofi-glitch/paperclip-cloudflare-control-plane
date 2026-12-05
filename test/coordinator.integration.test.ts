@@ -1642,6 +1642,53 @@ describe("Paperclip D1 and Hermes integration", () => {
     }
   });
 
+  it("records sanitized provider/model token usage and exposes a read-only daily ledger", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "Model Usage Ledger Organization"
+    });
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Usage ledger fixture', '', 2, 'succeeded', 0)"
+      ).bind(taskId, organizationId),
+      env.DB.prepare(
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, provider_name, model_name, usage_json) VALUES (?, ?, 1, 'plan', ?, 'completed', 'groq', 'openai/gpt-oss-20b', ?)"
+      ).bind(runId, taskId, "usage-test-" + taskId, JSON.stringify({ input_tokens: 120, output_tokens: 40, total_tokens: 160 }))
+    ]);
+
+    const mcpEnv = { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-usage-test-secret" } as unknown as Cloudflare.Env;
+    const response = await worker.fetch(new Request("https://paperclip.test/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer mcp-usage-test-secret",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "paperclip_get_model_usage", arguments: {} }
+      })
+    }), mcpEnv);
+    expect(response.status).toBe(200);
+    const payload = await response.json() as { result: { content: Array<{ text: string }> } };
+    const usage = JSON.parse(payload.result.content[0].text) as {
+      daily_runs: number;
+      daily_tokens: { input: number; output: number; total: number };
+      provider_usage: Array<{ provider: string; model: string; total_tokens: number }>;
+    };
+    expect(usage.daily_runs).toBeGreaterThanOrEqual(1);
+    expect(usage.daily_tokens).toMatchObject({ input: 120, output: 40, total: 160 });
+    expect(usage.provider_usage).toContainEqual(expect.objectContaining({
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      total_tokens: 160
+    }));
+  });
+
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
       name: "Hermes Unavailable Regression Org"
