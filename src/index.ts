@@ -221,6 +221,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
       "SELECT id, attempts, max_attempts FROM tasks WHERE id = ? AND assigned_agent_id = ? AND status = 'running'"
     ).bind(completeMatch[1], agent.id).first<{ id: string; attempts: number; max_attempts: number }>();
     if (!task) return json({ error: "assigned_running_task_not_found" }, 404);
+    // Explicit executor failures use the same bounded backoff policy as expired leases.
     const retryableFailure = outcome === "failed" && task.attempts < task.max_attempts;
     const retryDelaySeconds = Math.min(60, 15 * 2 ** Math.max(0, task.attempts - 1));
     const retryModifier = "+" + retryDelaySeconds + " seconds";
