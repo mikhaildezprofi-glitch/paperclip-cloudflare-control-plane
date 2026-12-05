@@ -245,6 +245,7 @@ async function handleAgentApi(request: Request, env: Env, url: URL): Promise<Res
   return json({ error: "not_found" }, 404);
 }
 
+// Retry scheduling is bounded and fair: one ready task per organization per dispatch tick.
 async function dispatchQueuedTasks(env: Env): Promise<number> {
   await env.DB.batch([
     env.DB.prepare(
