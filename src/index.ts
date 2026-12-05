@@ -89,6 +89,13 @@ const MAX_JSON_BODY_BYTES = 64 * 1024;
 const HERMES_DAILY_RUN_LIMIT = 20;
 const DEFAULT_HERMES_DAILY_TOKEN_LIMIT = 100_000;
 
+function hermesDailyRunLimit(env: Env): number {
+  const configured = Number(env.HERMES_DAILY_RUN_LIMIT ?? HERMES_DAILY_RUN_LIMIT);
+  return Number.isSafeInteger(configured) && configured >= 1 && configured <= 1_000
+    ? configured
+    : HERMES_DAILY_RUN_LIMIT;
+}
+
 function hermesDailyTokenLimit(env: Env): number {
   const configured = Number(env.HERMES_DAILY_TOKEN_LIMIT ?? DEFAULT_HERMES_DAILY_TOKEN_LIMIT);
   return Number.isSafeInteger(configured) && configured >= 1_000 && configured <= 10_000_000
@@ -1375,9 +1382,9 @@ async function getHermesUsage(env: Env): Promise<JsonRecord> {
   const usedTokens = totals?.total_tokens ?? 0;
   return {
     date_utc: new Date().toISOString().slice(0, 10),
-    daily_run_limit: HERMES_DAILY_RUN_LIMIT,
+    daily_run_limit: hermesDailyRunLimit(env),
     daily_runs: requests,
-    daily_runs_remaining: Math.max(0, HERMES_DAILY_RUN_LIMIT - requests),
+    daily_runs_remaining: Math.max(0, hermesDailyRunLimit(env) - requests),
     daily_tokens: {
       input: totals?.input_tokens ?? 0,
       output: totals?.output_tokens ?? 0,
@@ -1455,10 +1462,11 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       // The quota check and row insertion are one SQLite write statement.
       // This prevents concurrent Cron invocations from reserving more than 20
       // new Hermes runs in the same UTC day.
+      const runLimit = hermesDailyRunLimit(env);
       const tokenLimit = hermesDailyTokenLimit(env);
       await env.DB.prepare(
         "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) SELECT ?, ?, ?, ?, ?, 'submitting' WHERE (SELECT COALESCE(SUM(attempt_count), 0) FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')) < ? AND (SELECT COALESCE(SUM(CAST(json_extract(usage_json, '$.total_tokens') AS INTEGER)), 0) FROM coordinator_runs WHERE updated_at >= strftime('%Y-%m-%dT00:00:00Z', 'now') AND usage_json IS NOT NULL) < ? ON CONFLICT(task_id, task_attempt, phase) DO NOTHING"
-      ).bind(id, task.id, task.attempts, phase, requestKey, HERMES_DAILY_RUN_LIMIT, tokenLimit).run();
+      ).bind(id, task.id, task.attempts, phase, requestKey, runLimit, tokenLimit).run();
       run = await env.DB.prepare(
         "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = ?"
       ).bind(task.id, task.attempts, phase).first<CoordinatorRunRow>();
