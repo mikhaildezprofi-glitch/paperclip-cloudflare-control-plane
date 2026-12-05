@@ -380,6 +380,7 @@ CI run `47445142053` — success.
   - `pnpm run check` — exit code 0.
 - В результате `pnpm run check`: 3 test files passed, 42/42 tests passed. CI run `47450292500` — success. Test Worker deployment run `47450046293` — success.
 - Worker result записан в D1 как terminal `succeeded`; coordinator summary run `run_90cc4b7c8b514826b9f63c721c6a6541` завершён; исходная root task `54b9f271-7485-4c55-aa53-3bfc4d92740b` также имеет статус `succeeded`. Это подтверждает полный цикл с реальным GitHub Runner, а не пустой план или фиктивный completion.
+- Child task: `122064f8-9cb8-4592-b4cb-0a7f1bc8e4ac`, title `[repo-check] Запуск и проверка GitHub Worker`, assigned to agent `a507b5aa-e8b5-4d14-9729-322d76e77dcd`; GitHub run `47450292645`, job `145450031048`, conclusion `success`.
 
 ### Ограничения, не скрывать
 
