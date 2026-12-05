@@ -1177,8 +1177,11 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const firstCronContext = createExecutionContext();
+        console.log("CRON_RACE_FIRST_START");
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), firstCronContext);
+        console.log("CRON_RACE_FIRST_SCHEDULED");
         await admissionEntered;
+        console.log("CRON_RACE_ADMISSION_ENTERED");
 
         const secondCronContext = createExecutionContext();
         await worker.scheduled({} as ScheduledController, schedulerTestEnv(), secondCronContext);
