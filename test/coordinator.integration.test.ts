@@ -1780,8 +1780,8 @@ describe("Paperclip D1 and Hermes integration", () => {
         return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
       }
       if (url.pathname === "/v1/runs" && init?.method === "POST") {
-        const payload = JSON.parse(String(init.body)) as { session_id: string };
-        if (payload.session_id.endsWith("-summary")) {
+        const payload = JSON.parse(String(init.body)) as { input: string };
+        if (payload.input.startsWith("Подведи итог выполнения задачи")) {
           summaryStarts += 1;
           return Response.json({ run_id: "run_summary_retry_" + summaryStarts, status: "started" }, { status: 202 });
         }
