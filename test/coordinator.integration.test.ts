@@ -9,14 +9,15 @@ const worker = workerModule as unknown as {
   queue(batch: MessageBatch<{ type: "task-dispatch"; task_id: string; event_id: string }>, env: Cloudflare.Env): Promise<void>;
 };
 
-function schedulerTestEnv(): Cloudflare.Env {
-  const testEnv = Object.create(env) as Cloudflare.Env;
-  Object.defineProperties(testEnv, {
-    PAPERCLIP_TICK_WORKFLOW: { value: undefined, configurable: true },
-    TASK_DISPATCH_QUEUE: { value: undefined, configurable: true },
-    TASK_DISPATCH_QUEUE_ENABLED: { value: "false", configurable: true }
-  });
-  return testEnv;
+function schedulerTestEnv(overrides: Record<string, unknown> = {}): Cloudflare.Env {
+  return new Proxy(env, {
+    get(target, property) {
+      if (Object.prototype.hasOwnProperty.call(overrides, property)) return overrides[property as string];
+      if (property === "PAPERCLIP_TICK_WORKFLOW" || property === "TASK_DISPATCH_QUEUE") return undefined;
+      if (property === "TASK_DISPATCH_QUEUE_ENABLED") return "false";
+      return Reflect.get(target, property, target);
+    }
+  }) as Cloudflare.Env;
 }
 
 async function leaseHeaders(taskId: string): Promise<Record<string, string>> {
@@ -457,8 +458,7 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT COALESCE(SUM(attempt_count), 0) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
       ).first<{ total: number }>();
       const quotaLimit = Math.max(1, quotaRunsBefore?.total ?? 1);
-      const quotaSchedulerEnv = schedulerTestEnv();
-      Object.defineProperty(quotaSchedulerEnv, "HERMES_DAILY_RUN_LIMIT", { value: String(quotaLimit), configurable: true });
+      const quotaSchedulerEnv = schedulerTestEnv({ HERMES_DAILY_RUN_LIMIT: String(quotaLimit) });
       const quotaCronContext = createExecutionContext();
       await worker.scheduled({} as ScheduledController, quotaSchedulerEnv, quotaCronContext);
       await waitOnExecutionContext(quotaCronContext);
@@ -1279,8 +1279,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const staleCronContext = createExecutionContext();
-        const staleSchedulerEnv = schedulerTestEnv();
-        Object.defineProperty(staleSchedulerEnv, "HERMES_DAILY_RUN_LIMIT", { value: "1000", configurable: true });
+        const staleSchedulerEnv = schedulerTestEnv({ HERMES_DAILY_RUN_LIMIT: "1000" });
         await worker.scheduled({} as ScheduledController, staleSchedulerEnv, staleCronContext);
         await staleAdmissionEntered;
 
@@ -1352,8 +1351,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.batch(starvationSeeds);
 
       const starvationCronContext = createExecutionContext();
-      const starvationEnv = schedulerTestEnv();
-      Object.defineProperties(starvationEnv, { HERMES_API_URL: { value: undefined, configurable: true }, HERMES_API_KEY: { value: undefined, configurable: true } });
+      const starvationEnv = schedulerTestEnv({ HERMES_API_URL: undefined, HERMES_API_KEY: undefined });
       await worker.scheduled({} as ScheduledController, starvationEnv, starvationCronContext);
       await waitOnExecutionContext(starvationCronContext);
       const dispatchedChild = await env.DB.prepare(
@@ -2288,11 +2286,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     expect(taskResponse.status).toBe(201);
     const taskPayload = await taskResponse.json() as { task: { id: string } };
 
-    const noHermesEnv = {
-      ...schedulerTestEnv(),
-      HERMES_API_URL: undefined,
-      HERMES_API_KEY: undefined
-    } as unknown as Cloudflare.Env;
+    const noHermesEnv = schedulerTestEnv({ HERMES_API_URL: undefined, HERMES_API_KEY: undefined });
     const context = createExecutionContext();
     await worker.scheduled({} as ScheduledController, noHermesEnv, context);
     await waitOnExecutionContext(context);
