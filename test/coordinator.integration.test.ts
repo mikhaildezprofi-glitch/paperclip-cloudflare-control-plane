@@ -487,7 +487,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       const heartbeatResponse = await worker.fetch(new Request("https://paperclip.test/agent/heartbeat", {
         method: "POST",
-        headers: { authorization: "Bearer " + workerPayload.agent_token }
+        headers: { authorization: "Bearer " + workerPayload.agent_token, ...(await leaseHeaders(retryChildId)) }
       }), env);
       expect(heartbeatResponse.status).toBe(200);
       const leaseAfterLateHeartbeat = await env.DB.prepare(
@@ -505,12 +505,13 @@ describe("Paperclip D1 and Hermes integration", () => {
         method: "POST",
         headers: {
           authorization: "Bearer " + workerPayload.agent_token,
-          "content-type": "application/json"
+          "content-type": "application/json",
+          ...(await leaseHeaders(retryChildId))
         },
         body: JSON.stringify({ status: "succeeded", summary: "Late completion must be rejected" })
       }), env);
-      expect(lateCompletionResponse.status).toBe(409);
-      expect(await lateCompletionResponse.json()).toMatchObject({ error: "task_completion_conflict" });
+      expect(lateCompletionResponse.status).toBe(404);
+      expect(await lateCompletionResponse.json()).toMatchObject({ error: "assigned_running_task_not_found" });
 
       await runCron();
       let backedOffChild = await env.DB.prepare(
@@ -701,7 +702,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       const heartbeatAfterCancel = await worker.fetch(new Request("https://paperclip.test/agent/heartbeat", {
         method: "POST",
-        headers: { authorization: "Bearer " + adminCancelWorker.agent_token }
+        headers: { authorization: "Bearer " + adminCancelWorker.agent_token, "x-paperclip-lease-token": "00000000-0000-4000-8000-000000000000" }
       }), env);
       expect(heartbeatAfterCancel.status).toBe(200);
       expect(await heartbeatAfterCancel.json()).toMatchObject({ alive: true, task_active: false });
@@ -781,12 +782,14 @@ describe("Paperclip D1 and Hermes integration", () => {
         agent_id: completionRaceAgentPayload.agent.id
       });
       expect(completionRaceAssignment.status).toBe(200);
+      const completionLeaseHeaders = await leaseHeaders(completionRaceTaskId);
       const completionRequests = await Promise.all([1, 2].map(() => worker.fetch(
         new Request("https://paperclip.test/agent/tasks/" + completionRaceTaskId + "/complete", {
           method: "POST",
           headers: {
             authorization: "Bearer " + completionRaceAgentPayload.agent_token,
-            "content-type": "application/json"
+            "content-type": "application/json",
+            ...completionLeaseHeaders
           },
           body: JSON.stringify({ status: "succeeded", summary: "Concurrent completion" })
         }), env
@@ -827,13 +830,15 @@ describe("Paperclip D1 and Hermes integration", () => {
         agent_id: cancelRaceAgentPayload.agent.id
       });
       expect(cancelRaceAssignment.status).toBe(200);
+      const cancelRaceLeaseHeaders = await leaseHeaders(cancelRaceTaskId);
       const [adminCancelRaceResponse, workerCompleteRaceResponse] = await Promise.all([
         api("/api/tasks/" + cancelRaceTaskId + "/finish", "POST", { status: "cancelled" }),
         worker.fetch(new Request("https://paperclip.test/agent/tasks/" + cancelRaceTaskId + "/complete", {
           method: "POST",
           headers: {
             authorization: "Bearer " + cancelRaceAgentPayload.agent_token,
-            "content-type": "application/json"
+            "content-type": "application/json",
+            ...cancelRaceLeaseHeaders
           },
           body: JSON.stringify({ status: "succeeded", summary: "Completion raced with cancellation" })
         }), env)
