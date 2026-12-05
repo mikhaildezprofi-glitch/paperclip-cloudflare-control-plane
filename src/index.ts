@@ -505,6 +505,35 @@ function mcpIdempotencyKey(request: Request, args: JsonRecord): string | null {
   return /^[A-Za-z0-9._:-]{8,128}$/.test(key) ? key : null;
 }
 
+type McpWriteGate = { toolName: string; key: string; claimId: string };
+
+function buildTaskCancellationStatements(
+  env: Env,
+  taskId: string,
+  reason: string,
+  gate?: McpWriteGate
+): D1PreparedStatement[] {
+  const tree = "(id = ? OR parent_task_id = ? OR parent_task_id IN (SELECT id FROM tasks WHERE parent_task_id = ?))";
+  const guard = gate
+    ? " AND EXISTS (SELECT 1 FROM mcp_idempotency WHERE tool_name = ? AND idempotency_key = ? AND claim_id = ?)"
+    : "";
+  const gateValues = gate ? [gate.toolName, gate.key, gate.claimId] : [];
+  return [
+    env.DB.prepare(
+      "UPDATE coordinator_runs SET status = 'cancelled', last_error = 'task_cancelled_by_admin', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE task_id IN (SELECT id FROM tasks WHERE " + tree + ") AND status IN ('submitting', 'running') AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status IN ('queued', 'running'))" + guard
+    ).bind(taskId, taskId, taskId, taskId, ...gateValues),
+    env.DB.prepare(
+      "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE " + tree + " AND status IN ('queued', 'running')" + guard
+    ).bind(taskId, taskId, taskId, ...gateValues),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) SELECT lower(hex(randomblob(16))), id, 'cancelled', CASE WHEN id = ? THEN ? ELSE 'Дочерняя задача отменена после отмены родительской задачи' END FROM tasks WHERE " + tree + " AND status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_events.task_id = tasks.id AND task_events.event_type = 'cancelled')" + guard
+    ).bind(taskId, "Задача отменена администратором: " + reason, taskId, taskId, taskId, ...gateValues),
+    env.DB.prepare(
+      "UPDATE agents SET status = 'idle', claim_token = NULL, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'working' AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.assigned_agent_id = agents.id AND tasks.status = 'running')" + guard
+    ).bind(...gateValues)
+  ];
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -814,6 +843,34 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json({ error: "task_creation_failed" }, 400);
     }
     return json({ task: { id, organization_id: organizationId, title, description, priority, status: "queued" } }, 201);
+  }
+
+  const cancelTaskMatch = url.pathname.match(/^\/api\/tasks\/([0-9a-f-]{36})\/cancel$/i);
+  if (request.method === "POST" && cancelTaskMatch) {
+    const taskId = cancelTaskMatch[1];
+    const body = await readJson(request);
+    const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 240) || "Cancelled by administrator" : "Cancelled by administrator";
+    const task = await env.DB.prepare(
+      "SELECT id, status FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ id: string; status: string }>();
+    if (!task) return json({ error: "task_not_found" }, 404);
+    if (task.status === "cancelled") return json({ cancelled: true, task_id: taskId, already_cancelled: true, descendants_cancelled: 0 });
+    if (task.status !== "queued" && task.status !== "running") {
+      return json({ error: "task_already_terminal", status: task.status }, 409);
+    }
+    const cancellation = await env.DB.batch(buildTaskCancellationStatements(env, taskId, reason));
+    if ((cancellation[1]?.meta?.changes ?? 0) !== 1) {
+      const latest = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?").bind(taskId).first<{ status: string }>();
+      if (latest?.status === "cancelled") return json({ cancelled: true, task_id: taskId, already_cancelled: true, descendants_cancelled: 0 });
+      return json({ error: "task_cancel_conflict", status: latest?.status ?? "missing" }, 409);
+    }
+    return json({
+      cancelled: true,
+      task_id: taskId,
+      already_cancelled: false,
+      descendants_cancelled: Math.max(0, (cancellation[1]?.meta?.changes ?? 1) - 1),
+      active_executor_stopped_by_lease: true
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/api/queue") {
