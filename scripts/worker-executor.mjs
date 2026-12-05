@@ -132,10 +132,10 @@ if (!/^https:\/\//.test(API_BASE) || !/^[a-f0-9]{64}$/.test(TOKEN)) {
           ref: EXPECTED_REF,
           commit_sha: commitSha,
           branch: branch.output.trim().slice(0, 200),
-          working_tree_status: status.output.slice(-2000),
-          recent_commits: recent.output.slice(-2000),
-          tracked_files_tail: files.output.slice(-5000),
-          diff_stat: diff.output.slice(-2000),
+          working_tree_status: status.output.slice(-400),
+          recent_commits: recent.output.slice(-800),
+          tracked_files_tail: files.output.slice(-1600),
+          diff_stat: diff.output.slice(-400),
           commands: [commit, ...inspection].map(({ command, exit_code }) => ({ command, exit_code }))
         }) };
       }
