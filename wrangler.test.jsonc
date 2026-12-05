@@ -31,7 +31,8 @@
   ],
   "vars": {
     "APP_ENV": "test",
-    "HERMES_DAILY_TOKEN_LIMIT": "100000"
+    "HERMES_DAILY_TOKEN_LIMIT": "100000",
+    "TASK_DISPATCH_QUEUE_ENABLED": "true"
   },
   "queues": {
     "producers": [
