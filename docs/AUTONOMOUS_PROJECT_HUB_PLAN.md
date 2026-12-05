@@ -397,3 +397,45 @@ CI run `47445142053` — success.
 - `a3374059a21480df7c32692c9c1df3a82fba2442` — безопасный one-shot trigger для назначенной задачи; Worker run `47450292645` success; CI `47450292500` success.
 
 **Решение:** критерии Этапа 2 выполнены. Перейти к Этапу 3 — durable workflow engine: fault-injection для lease expiry/recovery, retries, cancellation, pause/resume, concurrency и fairness. Автоматический GitHub workflow wake-up и постоянный Hermes hosting остаются явно зарегистрированными эксплуатационными ограничениями, не выдавать их за решённые.
+
+
+## Этап 3 — контроль очереди и управление паузой (2026-12-05)
+
+**Статус: core acceptance PASS; перечисленные ниже эксплуатационные ограничения остаются открытыми.**
+
+### Реализовано
+
+- Migration `0012_retry_backoff_fair_queue.sql`:
+  - `tasks.next_attempt_at` хранит время следующего разрешённого запуска;
+  - `organizations.last_dispatched_at` используется для справедливого распределения;
+  - уникальный частичный индекс `idx_task_events_requeued_attempt` защищает от дублирования событий retry при параллельных Cron.
+- Истёкшая lease возвращает задачу в очередь с backoff: 15 секунд после первой попытки, 30 секунд после второй, затем 60 секунд; лимит `max_attempts` сохраняется, исчерпанные задачи переходят в `failed`.
+- Очередь фильтрует задачи, для которых `next_attempt_at` ещё не наступил. Ручное назначение также блокируется на период backoff.
+- Fair queue: на один Cron tick выбирается не более одной готовой задачи на организацию; приоритет задачи сохраняется, между организациями учитывается `last_dispatched_at`. Для `[repo-check]` по-прежнему обязателен provider `github-actions`.
+- Исправлена маршрутизация `[repo-check]` к GitHub Actions worker и продление lease родительской coordinator-задачи, пока дочерние задачи выполняются.
+- Migration `0013_organization_pause_resume.sql`:
+  - `organizations.paused_at` и `pause_reason`;
+  - pause исключает организацию из очереди и ручного назначения;
+  - уже запущенные задачи продолжают работу, новые задачи остаются в очереди;
+  - resume возвращает организацию в планирование.
+- Добавлены admin API `POST /api/organizations/:id/pause` и `POST /api/organizations/:id/resume`.
+- Добавлены MCP tools `paperclip_pause_organization` и `paperclip_resume_organization`; обе операции требуют idempotency key. Список организаций показывает pause state.
+- Проверены повторные вызовы MCP pause/resume с тем же idempotency key: результат воспроизводится без повторного побочного эффекта.
+
+### Проверки
+
+- Regression tests: retry backoff, отсутствие раннего повторного назначения, ограничение попыток, параллельные Cron без дублирования retry events, fairness между организациями, пауза очереди без остановки активной задачи, resume и MCP idempotency.
+- CI run `47451866356` — success.
+- Test Worker deployment run `47451866272` — success; migrations 0012 и 0013 применены к test D1.
+- Hermes MCP test на телефоне: HTTP transport подключён, обнаружено 9 tools, exit code 0.
+- После deployment: локальный Hermes `/health` — HTTP 200; Quick Tunnel `/health` — HTTP 200; неавторизованные `/v1/capabilities` и `/v1/toolsets` — HTTP 401; test Worker `/health` — HTTP 200.
+
+### Открытые ограничения
+
+- Автоматический retry сейчас относится к истечению lease/timeout. Явный результат `failed` от executor остаётся terminal; retryable/non-retryable классификация ошибок и backoff для явного failure требуют отдельного решения и тестов.
+- Pause — это безопасная пауза новых назначений на уровне организации. Уже выполняющиеся задачи не прерываются; отдельная принудительная остановка или task-level pause не реализована.
+- GitHub Actions executor всё ещё не получает автоматический workflow dispatch непосредственно из D1 assignment. Для E2E использован one-shot push trigger через comment-only изменение workflow-файла. Постоянный trigger без ручного push требует отдельной GitHub dispatch-интеграции/credential либо изменения default-branch workflow.
+- Hermes доступен через временный Quick Tunnel, зависящий от Android/Termux. Это не постоянный cloud runtime.
+- Production и `main` не затронуты.
+
+**Решение:** базовые state-machine safeguards, bounded lease retries, fair dispatch и organization pause/resume реализованы и покрыты тестами. Следующая работа — durable GitHub dispatch, retry policy для явных ошибок, task-level cancellation/pause semantics и постоянный Hermes runtime. Не объявлять систему полностью автономной до закрытия этих пунктов.
