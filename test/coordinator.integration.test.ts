@@ -174,7 +174,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(13);
+    expect(migrationCount?.total).toBe(14);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
@@ -1435,6 +1435,97 @@ describe("Paperclip D1 and Hermes integration", () => {
       "SELECT paused_at, pause_reason FROM organizations WHERE id = ?"
     ).bind(organizationId).first<{ paused_at: string | null; pause_reason: string | null }>();
     expect(resumedState).toMatchObject({ paused_at: null, pause_reason: null });
+  });
+
+  it("retries explicit worker failures with bounded backoff and deduplicated events", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "Explicit Failure Retry Organization"
+    });
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+    const workerResponse = await api("/api/agents", "POST", {
+      organization_id: organizationId,
+      name: "Failure Retry Worker",
+      role: "worker",
+      provider: "test"
+    });
+    const workerPayload = await workerResponse.json() as { agent: { id: string }; agent_token: string };
+    const parentId = crypto.randomUUID();
+    const taskId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Failure retry parent', '', 2, 'succeeded', 0)"
+      ).bind(parentId, organizationId),
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Explicit failure retry task', '', 2, 'running', ?, ?, 1, 1, 3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+      ).bind(taskId, organizationId, workerPayload.agent.id, parentId),
+      env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(workerPayload.agent.id)
+    ]);
+
+    const failTask = () => worker.fetch(new Request("https://paperclip.test/agent/tasks/" + taskId + "/complete", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + workerPayload.agent_token,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ status: "failed", summary: "simulated transient executor failure" })
+    }), env);
+    const concurrentFailures = await Promise.all([failTask(), failTask()]);
+    expect(concurrentFailures.some(response => response.status === 200)).toBe(true);
+
+    let taskState = await env.DB.prepare(
+      "SELECT status, assigned_agent_id, attempts, max_attempts, next_attempt_at FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; max_attempts: number; next_attempt_at: string | null }>();
+    expect(taskState).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1, max_attempts: 3 });
+    expect(taskState?.next_attempt_at).toBeTruthy();
+    const firstRetryEvents = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'retry_scheduled'"
+    ).bind(taskId).first<{ total: number }>();
+    expect(firstRetryEvents?.total).toBe(1);
+
+    await runCron();
+    taskState = await env.DB.prepare(
+      "SELECT status, attempts FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; attempts: number }>();
+    expect(taskState).toMatchObject({ status: "queued", attempts: 1 });
+
+    await env.DB.prepare(
+      "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+    ).bind(taskId).run();
+    await runCron();
+    taskState = await env.DB.prepare(
+      "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+    expect(taskState).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 2 });
+
+    const secondFailure = await failTask();
+    expect(secondFailure.status).toBe(200);
+    taskState = await env.DB.prepare(
+      "SELECT status, attempts, next_attempt_at FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; attempts: number; next_attempt_at: string | null }>();
+    expect(taskState?.status).toBe("queued");
+    expect(taskState?.attempts).toBe(2);
+    expect(taskState?.next_attempt_at).toBeTruthy();
+
+    await env.DB.prepare(
+      "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+    ).bind(taskId).run();
+    await runCron();
+    taskState = await env.DB.prepare(
+      "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+    expect(taskState).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id, attempts: 3 });
+
+    const finalFailure = await failTask();
+    expect(finalFailure.status).toBe(200);
+    taskState = await env.DB.prepare(
+      "SELECT status, attempts, next_attempt_at FROM tasks WHERE id = ?"
+    ).bind(taskId).first<{ status: string; attempts: number; next_attempt_at: string | null }>();
+    expect(taskState).toMatchObject({ status: "failed", attempts: 3, next_attempt_at: null });
+    const retryEvents = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'retry_scheduled'"
+    ).bind(taskId).first<{ total: number }>();
+    expect(retryEvents?.total).toBe(2);
   });
 
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
