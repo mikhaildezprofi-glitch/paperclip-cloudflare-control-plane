@@ -498,4 +498,5 @@ CI run `47445142053` — success.
 
 - Добавлен второй allowlisted профиль `[repo-inspect]`: read-only inventory репозитория через фиксированные команды `git rev-parse`, `git branch`, `git status`, `git log -5`, `git ls-files`, `git diff --stat`. Профиль не устанавливает зависимости и не запускает task-provided commands; результат ограничен по размеру.
 - Оба профиля `[repo-check]` и `[repo-inspect]` маршрутизируются только на agent provider `github-actions`, в том числе при ручном assignment. Regression test покрывает scheduler и manual routing.
+- CI run `47527254259` — success, 52/52 tests; test Worker deployment run `47527254253` — success. В `pnpm run check` включён `node --check scripts/worker-executor.mjs`.
 **Граница безопасности:** разрешены только read-only профили `repo-check` и `repo-inspect`. Нет произвольного shell, автоматических commit/push/PR, merge или production deploy. `main` и production не изменять.
