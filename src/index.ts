@@ -325,7 +325,8 @@ async function dispatchQueuedTasks(env: Env): Promise<number> {
 
   let assigned = 0;
   for (const task of queued.results ?? []) {
-    const agent = task.title.startsWith("[repo-check]")
+    const requiresGitHubExecutor = task.title.startsWith("[repo-check]") || task.title.startsWith("[repo-inspect]");
+    const agent = requiresGitHubExecutor
       ? await env.DB.prepare(
         "SELECT id FROM agents WHERE organization_id = ? AND status = 'idle' AND role = 'worker' AND provider = 'github-actions' ORDER BY created_at ASC LIMIT 1"
       ).bind(task.organization_id).first<{ id: string }>()
