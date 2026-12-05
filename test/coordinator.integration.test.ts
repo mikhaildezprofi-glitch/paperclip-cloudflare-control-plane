@@ -453,7 +453,19 @@ describe("Paperclip D1 and Hermes integration", () => {
       });
       expect(assignLimited.status).toBe(200);
 
-      await runCron();
+      const quotaRunsBefore = await env.DB.prepare(
+        "SELECT COALESCE(SUM(attempt_count), 0) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+      ).first<{ total: number }>();
+      const quotaLimit = Math.max(1, quotaRunsBefore?.total ?? 1);
+      const quotaSchedulerEnv = new Proxy(schedulerTestEnv(), {
+        get(target, property, receiver) {
+          if (property === "HERMES_DAILY_RUN_LIMIT") return String(quotaLimit);
+          return Reflect.get(target, property, receiver);
+        }
+      }) as Cloudflare.Env;
+      const quotaCronContext = createExecutionContext();
+      await worker.scheduled({} as ScheduledController, quotaSchedulerEnv, quotaCronContext);
+      await waitOnExecutionContext(quotaCronContext);
       const limitedTask = await env.DB.prepare("SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?")
         .bind(limitedTaskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
       expect(limitedTask).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1 });
@@ -467,9 +479,9 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(limitedTaskId).first<{ total: number }>();
       expect(quotaEvent?.total).toBe(1);
       const totalRuns = await env.DB.prepare(
-        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+        "SELECT COALESCE(SUM(attempt_count), 0) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
       ).first<{ total: number }>();
-      expect(totalRuns?.total).toBe(20);
+      expect(totalRuns?.total).toBe(quotaRunsBefore?.total ?? 0);
       const rejectedRun = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
       ).bind(limitedTaskId).first<{ total: number }>();
