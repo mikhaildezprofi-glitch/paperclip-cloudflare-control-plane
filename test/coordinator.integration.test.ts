@@ -145,6 +145,33 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(taskId).first<{ total: number }>();
       expect(prematureSuccess?.total).toBe(0);
 
+      const missingLeaseResponse = await worker.fetch(new Request(
+        "https://paperclip.test/agent/tasks/" + child?.id + "/complete",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + workerPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Missing lease token must be rejected." })
+        }
+      ), env);
+      expect(missingLeaseResponse.status).toBe(400);
+
+      const staleLeaseResponse = await worker.fetch(new Request(
+        "https://paperclip.test/agent/tasks/" + child?.id + "/complete",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + workerPayload.agent_token,
+            "content-type": "application/json",
+            "x-paperclip-lease-token": "00000000-0000-4000-8000-000000000000"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Stale lease token must be rejected." })
+        }
+      ), env);
+      expect(staleLeaseResponse.status).toBe(404);
+
       const completionResponse = await worker.fetch(new Request(
         "https://paperclip.test/agent/tasks/" + child?.id + "/complete",
         {
