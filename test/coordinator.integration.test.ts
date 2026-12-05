@@ -1344,8 +1344,11 @@ describe("Paperclip D1 and Hermes integration", () => {
       await env.DB.batch(starvationSeeds);
 
       const starvationCronContext = createExecutionContext();
+      console.log("STARVATION_SCHEDULE_START");
       await worker.scheduled({} as ScheduledController, { ...env, HERMES_API_URL: undefined, HERMES_API_KEY: undefined, PAPERCLIP_TICK_WORKFLOW: undefined, TASK_DISPATCH_QUEUE: undefined, TASK_DISPATCH_QUEUE_ENABLED: "false" } as unknown as Cloudflare.Env, starvationCronContext);
+      console.log("STARVATION_SCHEDULE_RETURNED");
       await waitOnExecutionContext(starvationCronContext);
+      console.log("STARVATION_CONTEXT_DONE");
       const dispatchedChild = await env.DB.prepare(
         "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
       ).bind(starvationChildId).first<{ status: string; assigned_agent_id: string | null }>();
