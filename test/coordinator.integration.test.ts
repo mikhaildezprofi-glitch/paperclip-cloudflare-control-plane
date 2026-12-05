@@ -1328,6 +1328,34 @@ describe("Paperclip D1 and Hermes integration", () => {
     });
     expect(externalWorker?.status).toBe("idle");
     expect(githubWorker?.status).toBe("working");
+
+    // The inspection profile is also restricted to the GitHub Actions executor.
+    await env.DB.batch([
+      env.DB.prepare("UPDATE tasks SET status = 'succeeded', lease_expires_at = NULL WHERE id = ?").bind(childId),
+      env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ?").bind(githubWorkerPayload.agent.id)
+    ]);
+    const inspectChildId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, '[repo-inspect] GitHub repository inventory', '', 1, 'queued', ?, 1)"
+    ).bind(inspectChildId, organizationId, parentId).run();
+    await runCron();
+    const inspectChild = await env.DB.prepare(
+      "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(inspectChildId).first<{ status: string; assigned_agent_id: string | null }>();
+    expect(inspectChild).toMatchObject({
+      status: "running",
+      assigned_agent_id: githubWorkerPayload.agent.id
+    });
+
+    const manualInspectId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, '[repo-inspect] Manual routing guard', '', 1, 'queued', ?, 1)"
+    ).bind(manualInspectId, organizationId, parentId).run();
+    const forbiddenExternalAssign = await api("/api/tasks/" + manualInspectId + "/assign", "POST", {
+      agent_id: externalWorkerPayload.agent.id
+    });
+    expect(forbiddenExternalAssign.status).toBe(409);
+    expect(await forbiddenExternalAssign.json()).toMatchObject({ error: "agent_or_task_assignment_conflict" });
   });
 
   it("dispatches fairly across organizations instead of draining one organization first", async () => {
