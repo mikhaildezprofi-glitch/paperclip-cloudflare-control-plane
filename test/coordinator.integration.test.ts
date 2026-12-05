@@ -10,7 +10,13 @@ const worker = workerModule as unknown as {
 };
 
 function schedulerTestEnv(): Cloudflare.Env {
-  return { ...env, HERMES_API_URL: env.HERMES_API_URL, HERMES_API_KEY: env.HERMES_API_KEY, PAPERCLIP_TICK_WORKFLOW: undefined, TASK_DISPATCH_QUEUE: undefined, TASK_DISPATCH_QUEUE_ENABLED: "false" } as unknown as Cloudflare.Env;
+  return new Proxy(env, {
+    get(target, property, receiver) {
+      if (property === "PAPERCLIP_TICK_WORKFLOW" || property === "TASK_DISPATCH_QUEUE") return undefined;
+      if (property === "TASK_DISPATCH_QUEUE_ENABLED") return "false";
+      return Reflect.get(target, property, receiver);
+    }
+  }) as Cloudflare.Env;
 }
 
 async function leaseHeaders(taskId: string): Promise<Record<string, string>> {
