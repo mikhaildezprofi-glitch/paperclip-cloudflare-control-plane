@@ -396,9 +396,18 @@ describe("Paperclip D1 and Hermes integration", () => {
       expect(assignLimited.status).toBe(200);
 
       await runCron();
-      const limitedTask = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?")
-        .bind(limitedTaskId).first<{ status: string }>();
-      expect(limitedTask?.status).toBe("failed");
+      const limitedTask = await env.DB.prepare("SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?")
+        .bind(limitedTaskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(limitedTask).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1 });
+      expect(limitedTask?.next_attempt_at).toBeTruthy();
+      const quotaDeferred = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE id = ? AND next_attempt_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+      ).bind(limitedTaskId).first<{ total: number }>();
+      expect(quotaDeferred?.total).toBe(1);
+      const quotaEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'deferred'"
+      ).bind(limitedTaskId).first<{ total: number }>();
+      expect(quotaEvent?.total).toBe(1);
       const totalRuns = await env.DB.prepare(
         "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
       ).first<{ total: number }>();
