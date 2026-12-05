@@ -121,8 +121,8 @@ describe("Paperclip D1 and Hermes integration", () => {
         "SELECT status FROM tasks WHERE id = ?"
       ).bind(taskId).first<{ status: string }>();
       const child = await env.DB.prepare(
-        "SELECT id, title, description, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
-      ).bind(taskId).first<{ id: string; title: string; description: string; status: string; assigned_agent_id: string }>();
+        "SELECT id, title, description, status, assigned_agent_id, lease_token FROM tasks WHERE parent_task_id = ?"
+      ).bind(taskId).first<{ id: string; title: string; description: string; status: string; assigned_agent_id: string; lease_token: string }>();
       expect(rootBeforeExecution?.status).toBe("running");
       expect(child).toMatchObject({
         title: "Исполнение: Empty plan execution regression",
@@ -151,7 +151,8 @@ describe("Paperclip D1 and Hermes integration", () => {
           method: "POST",
           headers: {
             authorization: "Bearer " + workerPayload.agent_token,
-            "content-type": "application/json"
+            "content-type": "application/json",
+            "x-paperclip-lease-token": child?.lease_token ?? ""
           },
           body: JSON.stringify({ status: "succeeded", summary: "Smoke-проверка выполнена; результат подтверждён." })
         }
@@ -174,7 +175,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(16);
+    expect(migrationCount?.total).toBe(17);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
