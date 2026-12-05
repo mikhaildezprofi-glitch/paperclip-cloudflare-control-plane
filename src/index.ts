@@ -1182,10 +1182,15 @@ function mergeCoordinatorUsage(existingJson: string | null | undefined, incoming
   } catch {
     existing = {};
   }
-  const input = Math.max(0, Number(existing.input_tokens) || 0) + Math.max(0, Number(incoming.input_tokens) || 0);
-  const output = Math.max(0, Number(existing.output_tokens) || 0) + Math.max(0, Number(incoming.output_tokens) || 0);
-  const total = Math.max(0, Number(existing.total_tokens) || 0) + Math.max(0, Number(incoming.total_tokens) || 0);
-  return JSON.stringify({ input_tokens: input, output_tokens: output, total_tokens: total });
+  const existingInput = Math.max(0, Number(existing.input_tokens) || 0);
+  const existingOutput = Math.max(0, Number(existing.output_tokens) || 0);
+  const incomingInput = Math.max(0, Number(incoming.input_tokens) || 0);
+  const incomingOutput = Math.max(0, Number(incoming.output_tokens) || 0);
+  const input = existingInput + incomingInput;
+  const output = existingOutput + incomingOutput;
+  const existingTotal = Math.max(0, Number(existing.total_tokens) || (existingInput + existingOutput));
+  const incomingTotal = Math.max(0, Number(incoming.total_tokens) || (incomingInput + incomingOutput));
+  return JSON.stringify({ input_tokens: input, output_tokens: output, total_tokens: existingTotal + incomingTotal });
 }
 
 function mergeCoordinatorLabel(existing: string | null | undefined, incoming: string | undefined): string | null {
