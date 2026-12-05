@@ -1564,6 +1564,8 @@ describe("Paperclip D1 and Hermes integration", () => {
     };
 
     try {
+      // The preceding daily-quota test seeds 20 runs; age them out so this test exercises retry behavior.
+      await env.DB.prepare("UPDATE coordinator_runs SET created_at = '2000-01-01T00:00:00.000Z'").run();
       const organizationResponse = await api("/api/organizations", "POST", {
         name: "Hermes Plan Retry Organization"
       });
