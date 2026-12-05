@@ -54,7 +54,7 @@ A future `repo-change` profile would require a separate policy review. It is not
 - A retryable completion response reports `status: queued`, `retry_scheduled: true`, `failure_class: transient` and `retry_at`. Permanent failures remain terminal. The GitHub job itself still exits unsuccessfully when its checks failed.
 - Retry events are deduplicated in D1.
 - Organization pause prevents new assignments but does not interrupt tasks already running. Resume makes due queued tasks eligible again.
-- Hermes plan-phase transient failures retry with backoff. Summary-phase failures remain terminal to avoid replaying already-completed child tasks.
+- Hermes plan-phase transient failures retry with backoff. Summary phase allows one bounded retry only for transient 429/5xx/network/timeout failures. The existing summary run row is resubmitted with a new idempotency key; completed child tasks and the plan are not replayed. Malformed output and non-transient/second failures remain terminal.
 - When the daily Hermes quota is exhausted, the root task is deferred until 00:00 UTC on the next day rather than failed.
 
 ## 5. Workflow and trigger behavior
@@ -98,7 +98,7 @@ This was an actual GitHub Runner execution, not a coordinator-only success:
 1. **Automatic wake-up:** GitHub Actions is not dispatched automatically by D1 assignment. The E2E run used a one-shot workflow-file push trigger.
 2. **Hermes availability:** Hermes API is running on the Android device and exposed through a temporary Cloudflare Quick Tunnel. The tunnel is not a permanent cloud runtime and depends on Termux and the phone staying online.
 3. **Failure classification:** resolved for the current read-only executor. Only explicit transient failures retry; permanent or missing classifications are terminal.
-4. **Coordinator summary failures:** summary-phase failures are terminal by design until a safe summary-only retry mechanism is implemented.
+4. **Coordinator summary failures:** one transient summary-only retry is implemented and tested; permanent/malformed/second failures remain terminal. Cumulative token usage is preserved across the retry.
 5. **Execution scope:** only the read-only `repo-check` and `repo-inspect` profiles are enabled. No autonomous repository edits, PR creation or deployment are permitted.
 
 **Acceptance:** the real test E2E claim → execute → complete path is verified. The broader system is not yet fully unattended until automatic GitHub dispatch and permanent Hermes hosting are solved.
