@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 const worker = workerModule as unknown as {
   fetch(request: Request, env: Cloudflare.Env): Promise<Response>;
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext): Promise<void>;
+  queue(batch: MessageBatch<{ type: "task-dispatch"; task_id: string; event_id: string }>, env: Cloudflare.Env): Promise<void>;
 };
 
 async function leaseHeaders(taskId: string): Promise<Record<string, string>> {
@@ -31,6 +32,19 @@ async function runCron(): Promise<void> {
 }
 
 describe("Paperclip D1 and Hermes integration", () => {
+  it("acknowledges queue dispatch messages only after a successful scheduler tick", async () => {
+    let acknowledged = 0;
+    let retried = 0;
+    const message = {
+      body: { type: "task-dispatch" as const, task_id: crypto.randomUUID(), event_id: crypto.randomUUID() },
+      ack: () => { acknowledged += 1; },
+      retry: () => { retried += 1; }
+    };
+    await worker.queue({ messages: [message] } as unknown as MessageBatch<{ type: "task-dispatch"; task_id: string; event_id: string }>, env);
+    expect(acknowledged).toBe(1);
+    expect(retried).toBe(0);
+  });
+
   it("applies security headers to API, health, and static asset responses", async () => {
     const health = await worker.fetch(new Request("https://paperclip.test/health"), env);
     expect(health.status).toBe(200);
