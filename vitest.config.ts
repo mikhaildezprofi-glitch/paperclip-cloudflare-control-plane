@@ -15,6 +15,7 @@ export default defineConfig(async () => {
           bindings: {
             HUB_ADMIN_TOKEN: "integration-admin-token",
             APP_ENV: "test",
+            TASK_DISPATCH_QUEUE_ENABLED: "false",
             HERMES_API_URL: "https://hermes.test",
             HERMES_API_KEY: "integration-hermes-token",
             TEST_MIGRATIONS: migrations
