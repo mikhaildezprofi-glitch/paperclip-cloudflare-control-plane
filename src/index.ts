@@ -1270,10 +1270,16 @@ async function finishCoordinatorRun(
   outcome: "succeeded" | "failed",
   runMetadata: Pick<HermesRunStatus, "provider" | "model" | "usage">
 ): Promise<void> {
+  const previous = await env.DB.prepare(
+    "SELECT provider_name, model_name, usage_json FROM coordinator_runs WHERE id = ?"
+  ).bind(run.id).first<{ provider_name: string | null; model_name: string | null; usage_json: string | null }>();
+  const mergedUsage = mergeCoordinatorUsage(previous?.usage_json, runMetadata.usage);
+  const mergedProvider = mergeCoordinatorLabel(previous?.provider_name, runMetadata.provider);
+  const mergedModel = mergeCoordinatorLabel(previous?.model_name, runMetadata.model);
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, provider_name = ?, model_name = ?, usage_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
-    ).bind(summary, JSON.stringify({ summary, outcome }), runMetadata.provider ?? null, runMetadata.model ?? null, runMetadata.usage ? JSON.stringify(runMetadata.usage) : null, run.id, owner),
+      "UPDATE coordinator_runs SET status = 'completed', output_text = ?, result_json = ?, provider_name = ?, model_name = ?, usage_json = ?, next_attempt_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'running'"
+    ).bind(summary, JSON.stringify({ summary, outcome }), mergedProvider, mergedModel, mergedUsage, run.id, owner),
     env.DB.prepare(
       "UPDATE tasks SET status = ?, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND EXISTS (SELECT 1 FROM coordinator_runs WHERE id = ? AND status = 'completed' AND lease_owner = ?)"
     ).bind(outcome, task.id, task.attempts, run.id, owner),
@@ -1491,14 +1497,14 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
       return true;
     }
     if (remoteRun.status !== "completed" || typeof remoteRun.output !== "string") {
-      await failCoordinatorTask(env, task, run, owner, "hermes_run_" + remoteRun.status + (remoteRun.error ? ": " + remoteRun.error : ""));
+      await failCoordinatorTask(env, task, run, owner, "hermes_run_" + remoteRun.status + (remoteRun.error ? ": " + remoteRun.error : ""), remoteRun);
       return true;
     }
 
     if (phase === "plan") {
       const plan = parseCoordinatorPlan(remoteRun.output);
       if (!plan) {
-        await failCoordinatorTask(env, task, run, owner, "hermes_plan_invalid_json_or_schema");
+        await failCoordinatorTask(env, task, run, owner, "hermes_plan_invalid_json_or_schema", remoteRun);
         return true;
       }
       const statements: D1PreparedStatement[] = [];
@@ -1538,7 +1544,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
     const summary = parseCoordinatorSummary(remoteRun.output);
     if (!summary) {
-      await failCoordinatorTask(env, task, run, owner, "hermes_summary_invalid_json_or_schema");
+      await failCoordinatorTask(env, task, run, owner, "hermes_summary_invalid_json_or_schema", remoteRun);
       return true;
     }
     const childState = await env.DB.prepare(
