@@ -593,6 +593,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           "SELECT 1 FROM tasks WHERE id = ?", [taskId]);
         if (outcome.kind === "error") return json({ jsonrpc: "2.0", id, error: { code: -32000, message: outcome.message } }, outcome.status);
         data = outcome.data;
+      // Organization pause/resume is idempotent and only gates new assignments.
       } else if (name === "paperclip_pause_organization" || name === "paperclip_resume_organization") {
         const organizationId = typeof args.organization_id === "string" ? args.organization_id.trim() : "";
         if (!/^[0-9a-f-]{36}$/i.test(organizationId)) {
