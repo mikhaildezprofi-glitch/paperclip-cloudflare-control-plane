@@ -1050,6 +1050,7 @@ async function releaseCoordinatorRun(env: Env, runId: string, owner: string): Pr
   ).bind(runId, owner).run();
 }
 
+// Retry transient plan failures; summary failures stay terminal to avoid replaying completed child work.
 async function failCoordinatorTask(env: Env, task: CoordinatorTaskRow, run: CoordinatorRunRow, owner: string, reason: string): Promise<void> {
   const httpStatusMatch = reason.match(/(?:HTTP |http_)(\d{3})/);
   const httpStatus = httpStatusMatch ? Number(httpStatusMatch[1]) : null;
