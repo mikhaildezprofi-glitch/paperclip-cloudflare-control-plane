@@ -174,7 +174,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(12);
+    expect(migrationCount?.total).toBe(13);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
@@ -1288,6 +1288,98 @@ describe("Paperclip D1 and Hermes integration", () => {
       "SELECT COUNT(*) AS total FROM tasks WHERE id IN (?, ?, ?) AND status = 'queued'"
     ).bind(...tasksA).first<{ total: number }>();
     expect(remainingA?.total).toBe(1);
+  });
+
+  it("pauses queued organization work without interrupting active tasks and resumes cleanly", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "Pause Resume Organization"
+    });
+    expect(organizationResponse.status).toBe(201);
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+
+    const createWorker = async (name: string) => {
+      const response = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name,
+        role: "worker",
+        provider: "external"
+      });
+      expect(response.status).toBe(201);
+      return await response.json() as { agent: { id: string } };
+    };
+    const activeWorker = await createWorker("Active worker");
+    const queuedWorker = await createWorker("Queued worker");
+
+    const parentId = crypto.randomUUID();
+    const activeTaskId = crypto.randomUUID();
+    const queuedTaskId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Pause fixture parent', '', 2, 'succeeded', 0)"
+      ).bind(parentId, organizationId),
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, lease_expires_at) VALUES (?, ?, 'Already running task', '', 2, 'running', ?, ?, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+      ).bind(activeTaskId, organizationId, activeWorker.agent.id, parentId),
+      env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Queued while paused', '', 2, 'queued', ?, 1)"
+      ).bind(queuedTaskId, organizationId, parentId),
+      env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(activeWorker.agent.id)
+    ]);
+
+    const pauseResponse = await api(`/api/organizations/${organizationId}/pause`, "POST", {
+      reason: "maintenance window"
+    });
+    expect(pauseResponse.status).toBe(200);
+    const pausePayload = await pauseResponse.json() as {
+      paused: boolean;
+      active_tasks_continue: boolean;
+      active_tasks: number;
+      queued_tasks: number;
+    };
+    expect(pausePayload).toMatchObject({
+      paused: true,
+      active_tasks_continue: true,
+      active_tasks: 1,
+      queued_tasks: 1
+    });
+
+    const queueResponse = await api("/api/queue", "GET");
+    const queuePayload = await queueResponse.json() as { queue: Array<{ id: string }> };
+    expect(queuePayload.queue.some(task => task.id === queuedTaskId)).toBe(false);
+
+    const manualAssign = await api(`/api/tasks/${queuedTaskId}/assign`, "POST", {
+      agent_id: queuedWorker.agent.id
+    });
+    expect(manualAssign.status).toBe(409);
+    expect(await manualAssign.json()).toMatchObject({ error: "organization_paused" });
+
+    await runCron();
+    let taskStates = await env.DB.prepare(
+      "SELECT id, status FROM tasks WHERE id IN (?, ?) ORDER BY id"
+    ).bind(activeTaskId, queuedTaskId).all<{ id: string; status: string }>();
+    expect(taskStates.results?.find(task => task.id === activeTaskId)?.status).toBe("running");
+    expect(taskStates.results?.find(task => task.id === queuedTaskId)?.status).toBe("queued");
+
+    const resumeResponse = await api(`/api/organizations/${organizationId}/resume`, "POST", {});
+    expect(resumeResponse.status).toBe(200);
+    expect(await resumeResponse.json()).toMatchObject({ paused: false, was_paused: true, queued_tasks_ready: 1 });
+
+    await runCron();
+    const resumedTask = await env.DB.prepare(
+      "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(queuedTaskId).first<{ status: string; assigned_agent_id: string | null }>();
+    expect(resumedTask).toMatchObject({
+      status: "running",
+      assigned_agent_id: queuedWorker.agent.id
+    });
+    const stillRunning = await env.DB.prepare(
+      "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(activeTaskId).first<{ status: string; assigned_agent_id: string | null }>();
+    expect(stillRunning).toMatchObject({
+      status: "running",
+      assigned_agent_id: activeWorker.agent.id
+    });
   });
 
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
