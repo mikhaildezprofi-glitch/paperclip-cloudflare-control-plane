@@ -1822,6 +1822,8 @@ describe("Paperclip D1 and Hermes integration", () => {
     };
 
     try {
+      // Keep this integration scenario independent of earlier tests' daily Hermes budget fixtures.
+      await env.DB.prepare("UPDATE coordinator_runs SET created_at = '2000-01-01T00:00:00.000Z', updated_at = '2000-01-01T00:00:00.000Z'").run();
       const organizationResponse = await api("/api/organizations", "POST", { name: "Summary Retry Organization" });
       const organization = await organizationResponse.json() as { organization: { id: string } };
       const coordinatorResponse = await api("/api/agents", "POST", {
