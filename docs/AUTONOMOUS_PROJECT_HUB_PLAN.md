@@ -425,14 +425,17 @@ CI run `47445142053` — success.
 ### Проверки
 
 - Regression tests: retry backoff, отсутствие раннего повторного назначения, ограничение попыток, параллельные Cron без дублирования retry events, fairness между организациями, пауза очереди без остановки активной задачи, resume и MCP idempotency.
-- CI run `47451866356` — success.
-- Test Worker deployment run `47451866272` — success; migrations 0012 и 0013 применены к test D1.
+- CI run `47451866356` — success для базовых queue/pause controls.
+- Финальная CI проверка `47453034918` — success: 3 test files, 47/47 tests passed.
+- Test Worker deployment `47453034925` — success; migrations 0012, 0013 и 0014 применены к test D1.
 - Hermes MCP test на телефоне: HTTP transport подключён, обнаружено 9 tools, exit code 0.
 - После deployment: локальный Hermes `/health` — HTTP 200; Quick Tunnel `/health` — HTTP 200; неавторизованные `/v1/capabilities` и `/v1/toolsets` — HTTP 401; test Worker `/health` — HTTP 200.
 
 ### Открытые ограничения
 
-- Автоматический retry сейчас относится к истечению lease/timeout. Явный результат `failed` от executor остаётся terminal; retryable/non-retryable классификация ошибок и backoff для явного failure требуют отдельного решения и тестов.
+- Explicit `failed` от worker executor теперь повторяется с bounded backoff 15/30/60 секунд и завершается после `max_attempts`. Сейчас все явные worker failures считаются retryable до исчерпания лимита; классификация permanent/retryable по типу ошибки ещё не реализована.
+- Временные ошибки Hermes plan phase повторяются с backoff; HTTP 429 и 5xx retryable, прочие HTTP 4xx terminal. Ошибки summary phase остаются terminal, чтобы не запускать повторно уже завершённые child tasks.
+- При исчерпании дневного лимита Hermes root task больше не падает: он откладывается до 00:00 следующего UTC-дня.
 - Pause — это безопасная пауза новых назначений на уровне организации. Уже выполняющиеся задачи не прерываются; отдельная принудительная остановка или task-level pause не реализована.
 - GitHub Actions executor всё ещё не получает автоматический workflow dispatch непосредственно из D1 assignment. Для E2E использован one-shot push trigger через comment-only изменение workflow-файла. Постоянный trigger без ручного push требует отдельной GitHub dispatch-интеграции/credential либо изменения default-branch workflow.
 - Hermes доступен через временный Quick Tunnel, зависящий от Android/Termux. Это не постоянный cloud runtime.
