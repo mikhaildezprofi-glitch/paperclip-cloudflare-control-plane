@@ -895,8 +895,8 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(retryTaskId).run();
       await runCron();
       retryState = await env.DB.prepare(
-        "SELECT status, attempts, lease_expires_at, assigned_agent_id FROM tasks WHERE id = ?"
-      ).bind(retryTaskId).first<{ status: string; attempts: number; lease_expires_at: string | null; assigned_agent_id: string | null }>();
+        "SELECT status, attempts, lease_expires_at, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; lease_expires_at: string | null; assigned_agent_id: string | null; next_attempt_at: string | null }>();
       expect(retryState).toMatchObject({
         status: "failed",
         attempts: 3,
