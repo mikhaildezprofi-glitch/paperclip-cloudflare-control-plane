@@ -1215,13 +1215,13 @@ describe("Paperclip D1 and Hermes integration", () => {
       // A delayed admission response from a superseded lease owner must not commit.
       const staleOrgResponse = await api("/api/organizations", "POST", { name: "Stale Coordinator Lease Org" });
       const staleOrgPayload = await staleOrgResponse.json() as { organization: { id: string } };
-      const staleAgentResponse = await api("/api/agents", "POST", {
+      const supersededAgentResponse = await api("/api/agents", "POST", {
         organization_id: staleOrgPayload.organization.id,
         name: "Stale Lease Coordinator",
         role: "coordinator",
         provider: "hermes"
       });
-      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
+      const supersededAgentPayload = await supersededAgentResponse.json() as { agent: { id: string } };
       const staleTaskResponse = await api("/api/tasks", "POST", {
         organization_id: staleOrgPayload.organization.id,
         title: "Superseded coordinator admission",
@@ -1230,7 +1230,7 @@ describe("Paperclip D1 and Hermes integration", () => {
       });
       const staleTaskPayload = await staleTaskResponse.json() as { task: { id: string } };
       const staleAssignResponse = await api("/api/tasks/" + staleTaskPayload.task.id + "/assign", "POST", {
-        agent_id: staleAgentPayload.agent.id
+        agent_id: supersededAgentPayload.agent.id
       });
       expect(staleAssignResponse.status).toBe(200);
       const staleTaskState = await env.DB.prepare("SELECT attempts FROM tasks WHERE id = ?")
