@@ -1382,6 +1382,60 @@ describe("Paperclip D1 and Hermes integration", () => {
     });
   });
 
+  it("exposes idempotent MCP organization pause and resume controls", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "MCP Pause Resume Organization"
+    });
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+    const mcpCall = async (name: string, args: Record<string, unknown>) => {
+      const response = await worker.fetch(new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer mcp-test-secret",
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+      }), { ...env, PAPERCLIP_ASSISTANT_TOKEN: "mcp-test-secret" });
+      expect(response.status).toBe(200);
+      const payload = await response.json() as { result: { content: Array<{ text: string }> } };
+      return JSON.parse(payload.result.content[0].text) as Record<string, unknown>;
+    };
+
+    const pauseArgs = {
+      organization_id: organizationId,
+      reason: "maintenance window",
+      idempotency_key: "pause-org-" + organizationId.slice(0, 8)
+    };
+    const paused = await mcpCall("paperclip_pause_organization", pauseArgs);
+    const pauseReplay = await mcpCall("paperclip_pause_organization", pauseArgs);
+    expect(paused).toMatchObject({
+      organization: { id: organizationId, paused: true, pause_reason: "maintenance window", active_tasks_continue: true }
+    });
+    expect(pauseReplay).toEqual(paused);
+
+    const pauseState = await env.DB.prepare(
+      "SELECT paused_at, pause_reason FROM organizations WHERE id = ?"
+    ).bind(organizationId).first<{ paused_at: string | null; pause_reason: string | null }>();
+    expect(pauseState?.paused_at).toBeTruthy();
+    expect(pauseState?.pause_reason).toBe("maintenance window");
+
+    const resumeArgs = {
+      organization_id: organizationId,
+      idempotency_key: "resume-org-" + organizationId.slice(0, 8)
+    };
+    const resumed = await mcpCall("paperclip_resume_organization", resumeArgs);
+    const resumeReplay = await mcpCall("paperclip_resume_organization", resumeArgs);
+    expect(resumed).toMatchObject({
+      organization: { id: organizationId, paused: false, was_paused: true }
+    });
+    expect(resumeReplay).toEqual(resumed);
+    const resumedState = await env.DB.prepare(
+      "SELECT paused_at, pause_reason FROM organizations WHERE id = ?"
+    ).bind(organizationId).first<{ paused_at: string | null; pause_reason: string | null }>();
+    expect(resumedState).toMatchObject({ paused_at: null, pause_reason: null });
+  });
+
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
       name: "Hermes Unavailable Regression Org"
