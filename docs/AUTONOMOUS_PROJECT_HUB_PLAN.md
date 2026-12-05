@@ -477,7 +477,7 @@ CI run `47445142053` — success.
 
 ## Этап 5 — task lifecycle controls (2026-12-05)
 
-**Статус: cancellation core реализован; финальная проверка последнего hardening commit ожидается.**
+**Статус: task cancellation и worker retry classification core PASS; test Worker deployment успешен.**
 
 - Добавлен admin endpoint `POST /api/tasks/:id/cancel`, доступный только с HUB admin authorization.
 - Отмена атомарно распространяется на root task, дочерние и внучатые задачи (максимальная глубина текущей модели — 2); активные Hermes coordinator runs переводятся в `cancelled`, lease очищаются, terminal events записываются один раз.
@@ -486,6 +486,7 @@ CI run `47445142053` — success.
 - Повторная REST-отмена безопасна и возвращает `already_cancelled`; отмена succeeded/failed задачи отклоняется.
 - Добавлен MCP tool `paperclip_cancel_task` с обязательным idempotency key. Повтор того же запроса возвращает сохранённый результат, повтор ключа с другим payload конфликтует через общую idempotency защиту.
 - CI run `47526525423` — success на commit `1c1612a2fa1ad50788cda29e9d27cc9bbeb9bb6e`; 51/51 tests passed. Test Worker deploy run `47526525425` — success. Hardening commit `4a8230d1512e975ac1ddf33abdab24d70c0f42df` сужает agent cleanup до исполнителей дерева отменяемой задачи; CI run `47526582801` и test Worker deploy run `47526582777` — success. Documentation CI run `47526612728` — success.
+- Retry classification: executor отправляет `failure_class`; transient сетевые ошибки/таймауты повторяются с backoff, постоянные/неизвестные ошибки завершаются без лишних попыток. Regression test permanent vs transient прошёл. CI run `47526751750` — 52/52 tests; corrected matcher CI run `47526860076` — success; syntax validation + final CI run `47526926188` — success; test Worker deploy run `47526926189` — success.
 
 ### Оставшиеся пункты Project Loop
 
