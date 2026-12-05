@@ -1368,7 +1368,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
   for (const task of tasks) {
     const planRun = await env.DB.prepare(
-      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'plan'"
+      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text, attempt_count, next_attempt_at, usage_json, provider_name, model_name FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'plan'"
     ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
 
     let phase: "plan" | "summary" = "plan";
@@ -1389,15 +1389,26 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         continue;
       }
       const summaryRun = await env.DB.prepare(
-        "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
+        "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text, attempt_count, next_attempt_at, usage_json, provider_name, model_name FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
       ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
       if (summaryRun?.status === "completed") continue;
       if (summaryRun?.status === "failed" || summaryRun?.status === "cancelled") continue;
+      if (summaryRun?.next_attempt_at && summaryRun.next_attempt_at > new Date().toISOString()) {
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE tasks SET lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'running' AND attempts = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+          ).bind(task.id, task.attempts),
+          env.DB.prepare(
+            "UPDATE agents SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'working'"
+          ).bind(task.assigned_agent_id)
+        ]);
+        continue;
+      }
       phase = "summary";
     }
 
     let run = phase === "plan" ? planRun : await env.DB.prepare(
-      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
+      "SELECT id, task_id, task_attempt, phase, request_key, hermes_run_id, status, output_text, attempt_count, next_attempt_at, usage_json, provider_name, model_name FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'summary'"
     ).bind(task.id, task.attempts).first<CoordinatorRunRow>();
 
     if (!run) {
@@ -1429,7 +1440,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
     const owner = makeId();
     const claimed = await env.DB.prepare(
-      "UPDATE coordinator_runs SET lease_owner = ?, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status IN ('submitting', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND EXISTS (SELECT 1 FROM tasks WHERE id = coordinator_runs.task_id AND status = 'running' AND attempts = coordinator_runs.task_attempt AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+      "UPDATE coordinator_runs SET lease_owner = ?, lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status IN ('submitting', 'running') AND (next_attempt_at IS NULL OR next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND (lease_expires_at IS NULL OR lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AND EXISTS (SELECT 1 FROM tasks WHERE id = coordinator_runs.task_id AND status = 'running' AND attempts = coordinator_runs.task_attempt AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
     ).bind(owner, run.id).run();
     if ((claimed.meta?.changes ?? 0) !== 1) continue;
 
@@ -1477,7 +1488,7 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
         return true;
       }
       await env.DB.prepare(
-        "UPDATE coordinator_runs SET hermes_run_id = ?, status = 'running', lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'submitting'"
+        "UPDATE coordinator_runs SET hermes_run_id = ?, status = 'running', next_attempt_at = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND lease_owner = ? AND lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND status = 'submitting'"
       ).bind(admission.run.run_id, run.id, owner).run();
       return true;
     }
