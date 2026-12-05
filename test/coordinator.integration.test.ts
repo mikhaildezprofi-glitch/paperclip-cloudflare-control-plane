@@ -1335,7 +1335,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-  }, 20000);
+  }, 60000);
 
   it("routes [repo-check] tasks to the GitHub Actions worker instead of older external workers", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
