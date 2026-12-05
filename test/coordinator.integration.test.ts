@@ -1273,7 +1273,7 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       try {
         const staleCronContext = createExecutionContext();
-        const staleSchedulerEnv = new Proxy(schedulerTestEnv(), {
+        const staleSchedulerEnv = new Proxy(env, {
           get(target, property, receiver) {
             if (property === "HERMES_DAILY_RUN_LIMIT") return "1000";
             return Reflect.get(target, property, receiver);
