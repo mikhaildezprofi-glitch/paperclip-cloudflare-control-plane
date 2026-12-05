@@ -1213,9 +1213,32 @@ describe("Paperclip D1 and Hermes integration", () => {
       }
 
       // A delayed admission response from a superseded lease owner must not commit.
+      const staleOrgResponse = await api("/api/organizations", "POST", { name: "Stale Coordinator Lease Org" });
+      const staleOrgPayload = await staleOrgResponse.json() as { organization: { id: string } };
+      const staleAgentResponse = await api("/api/agents", "POST", {
+        organization_id: staleOrgPayload.organization.id,
+        name: "Stale Lease Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
+      const staleTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: staleOrgPayload.organization.id,
+        title: "Superseded coordinator admission",
+        description: "A delayed admission response must not overwrite a newer lease owner",
+        priority: 1
+      });
+      const staleTaskPayload = await staleTaskResponse.json() as { task: { id: string } };
+      const staleAssignResponse = await api("/api/tasks/" + staleTaskPayload.task.id + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(staleAssignResponse.status).toBe(200);
+      const staleTaskState = await env.DB.prepare("SELECT attempts FROM tasks WHERE id = ?")
+        .bind(staleTaskPayload.task.id).first<{ attempts: number }>();
+      const staleRunId = crypto.randomUUID();
       await env.DB.prepare(
-        "UPDATE coordinator_runs SET status = 'submitting', hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL, next_attempt_at = NULL WHERE id = ?"
-      ).bind(cronRaceRunId).run();
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, 'plan', ?, 'submitting')"
+      ).bind(staleRunId, staleTaskPayload.task.id, staleTaskState?.attempts, "stale-owner-idempotency-key").run();
 
       let markStaleAdmissionEntered!: () => void;
       const staleAdmissionEntered = new Promise<void>(resolve => {
@@ -1253,14 +1276,14 @@ describe("Paperclip D1 and Hermes integration", () => {
 
         await env.DB.prepare(
           "UPDATE coordinator_runs SET lease_owner = 'replacement-owner', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds') WHERE id = ?"
-        ).bind(cronRaceRunId).run();
+        ).bind(staleRunId).run();
 
         resolveStaleAdmission(Response.json({ run_id: "run_stale01", status: "started" }, { status: 202 }));
         await waitOnExecutionContext(staleCronContext);
 
         const staleRunAfterResponse = await env.DB.prepare(
           "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
-        ).bind(cronRaceRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
+        ).bind(staleRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
         expect(staleRunAfterResponse).toMatchObject({
           hermes_run_id: null,
           status: "submitting",
