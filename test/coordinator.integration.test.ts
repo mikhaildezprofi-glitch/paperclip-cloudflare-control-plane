@@ -1895,8 +1895,8 @@ describe("Paperclip D1 and Hermes integration", () => {
       rootState = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?").bind(rootId).first<{ status: string }>();
       expect(rootState?.status).toBe("succeeded");
       summaryRun = await env.DB.prepare(
-        "SELECT status, attempt_count, next_attempt_at, provider_name, model_name, usage_json FROM coordinator_runs WHERE task_id = ? AND phase = 'summary'"
-      ).bind(rootId).first<{ status: string; attempt_count: number; next_attempt_at: string | null; provider_name: string | null; model_name: string | null; usage_json: string | null }>();
+        "SELECT status, attempt_count, next_attempt_at, request_key, provider_name, model_name, usage_json FROM coordinator_runs WHERE task_id = ? AND phase = 'summary'"
+      ).bind(rootId).first<{ status: string; attempt_count: number; next_attempt_at: string | null; request_key: string; provider_name: string | null; model_name: string | null; usage_json: string | null }>();
       expect(summaryRun).toMatchObject({
         status: "completed",
         attempt_count: 2,
