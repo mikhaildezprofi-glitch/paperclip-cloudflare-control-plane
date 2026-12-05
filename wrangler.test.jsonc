@@ -33,6 +33,18 @@
     "APP_ENV": "test",
     "HERMES_DAILY_TOKEN_LIMIT": "100000"
   },
+  "workflows": [
+    {
+      "name": "paperclip-scheduler-tick",
+      "binding": "PAPERCLIP_TICK_WORKFLOW",
+      "class_name": "PaperclipSchedulerWorkflow",
+      "concurrency": { "limit": 1 },
+      "default_retention": {
+        "success_retention": "1 day",
+        "error_retention": "3 days"
+      }
+    }
+  ],
   "triggers": {
     "crons": [
       "* * * * *"
