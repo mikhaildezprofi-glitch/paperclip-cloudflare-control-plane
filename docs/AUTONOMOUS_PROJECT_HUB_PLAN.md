@@ -489,7 +489,7 @@ CI run `47445142053` — success.
 
 ### Оставшиеся пункты Project Loop
 
-1. Retry classification: различать временные ошибки и постоянные ошибки worker, не тратить попытки на ошибки конфигурации/валидации.
+1. ~~Retry classification~~ **PASS:** worker executor отправляет `failure_class=transient|permanent`. Таймауты и сетевые/429/5xx признаки считаются transient; ошибки профиля, SHA, lockfile/проверок без сетевых признаков и неизвестные ошибки — permanent. Backend повторяет только явно transient ошибки с bounded backoff; отсутствие/неизвестное значение классификации по умолчанию permanent. CI run `47526751750` — success, 52/52 tests; CI run `47526860076` — success после исправления matcher; test Worker deploy run `47526808547` — success.
 2. Summary recovery: безопасно повторять только coordinator summary, не дублируя уже завершённые child tasks.
 3. Durable GitHub dispatch: запускать Actions после assignment без comment-only push.
 4. Hermes hosting: убрать зависимость от телефона/временного Quick Tunnel.
