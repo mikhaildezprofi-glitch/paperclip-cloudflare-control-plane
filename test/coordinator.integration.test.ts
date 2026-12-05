@@ -1537,6 +1537,109 @@ describe("Paperclip D1 and Hermes integration", () => {
     expect(retryEvents?.total).toBe(2);
   });
 
+  it("retries transient Hermes plan failures with bounded backoff", async () => {
+    const originalFetch = globalThis.fetch;
+    let runNumber = 0;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/capabilities") {
+        return Response.json({ platform: "hermes-agent", model: "test-hermes", auth: { required: true }, features: { responses_api: true } });
+      }
+      if (url.pathname === "/v1/toolsets") {
+        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+      }
+      if (url.pathname === "/v1/runs" && init?.method === "POST") {
+        runNumber += 1;
+        return Response.json({ run_id: "plan-failure-" + runNumber, status: "started" }, { status: 202 });
+      }
+      const runMatch = url.pathname.match(/^\/v1\/runs\/(plan-failure-[0-9]+)$/);
+      if (runMatch) {
+        return Response.json({
+          run_id: runMatch[1],
+          status: "failed",
+          error: "simulated transient model failure"
+        });
+      }
+      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
+    };
+
+    try {
+      const organizationResponse = await api("/api/organizations", "POST", {
+        name: "Hermes Plan Retry Organization"
+      });
+      const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+      const organizationId = organizationPayload.organization.id;
+      const coordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Plan Retry Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const coordinatorPayload = await coordinatorResponse.json() as { agent: { id: string } };
+      const taskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Retry transient Hermes plan failure",
+        description: "The plan phase should retry once after a transient failure.",
+        priority: 2
+      });
+      const taskPayload = await taskResponse.json() as { task: { id: string } };
+      const taskId = taskPayload.task.id;
+      await env.DB.prepare("UPDATE tasks SET max_attempts = 2 WHERE id = ?").bind(taskId).run();
+
+      const assignment = await api("/api/tasks/" + taskId + "/assign", "POST", {
+        agent_id: coordinatorPayload.agent.id
+      });
+      expect(assignment.status).toBe(200);
+
+      await runCron();
+      await runCron();
+      let taskState = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, max_attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; max_attempts: number; next_attempt_at: string | null }>();
+      expect(taskState).toMatchObject({ status: "queued", assigned_agent_id: null, attempts: 1, max_attempts: 2 });
+      expect(taskState?.next_attempt_at).toBeTruthy();
+      expect(runNumber).toBe(1);
+
+      await runCron();
+      taskState = await env.DB.prepare(
+        "SELECT status, attempts FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string; attempts: number }>();
+      expect(taskState).toMatchObject({ status: "queued", attempts: 1 });
+      expect(runNumber).toBe(1);
+
+      await env.DB.prepare(
+        "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+      ).bind(taskId).run();
+      await runCron();
+      const secondAssignment = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+      expect(secondAssignment).toMatchObject({
+        status: "running",
+        attempts: 2,
+        assigned_agent_id: coordinatorPayload.agent.id
+      });
+
+      await runCron();
+      await runCron();
+      taskState = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(taskId).first<{ status: string; assigned_agent_id: string | null; attempts: number; next_attempt_at: string | null }>();
+      expect(taskState).toMatchObject({ status: "failed", attempts: 2, next_attempt_at: null });
+      expect(runNumber).toBe(2);
+      const retryEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'retry_scheduled'"
+      ).bind(taskId).first<{ total: number }>();
+      const failedEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'failed'"
+      ).bind(taskId).first<{ total: number }>();
+      expect(retryEvents?.total).toBe(1);
+      expect(failedEvents?.total).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
     const organizationResponse = await api("/api/organizations", "POST", {
       name: "Hermes Unavailable Regression Org"
