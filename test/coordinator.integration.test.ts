@@ -839,12 +839,27 @@ describe("Paperclip D1 and Hermes integration", () => {
 
       await runCron();
       let retryState = await env.DB.prepare(
-        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
-      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+        "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "queued",
+        attempts: 1,
+        assigned_agent_id: null
+      });
+      expect(retryState?.next_attempt_at).toBeTruthy();
+
+      await env.DB.prepare(
+        "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+      ).bind(retryTaskId).run();
+      await runCron();
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
       expect(retryState).toMatchObject({
         status: "running",
         attempts: 2,
-        assigned_agent_id: retryWorkerPayload.agent.id
+        assigned_agent_id: retryWorkerPayload.agent.id,
+        next_attempt_at: null
       });
 
       await env.DB.prepare(
@@ -852,12 +867,27 @@ describe("Paperclip D1 and Hermes integration", () => {
       ).bind(retryTaskId).run();
       await Promise.all([runCron(), runCron()]);
       retryState = await env.DB.prepare(
-        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
-      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+        "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "queued",
+        attempts: 2,
+        assigned_agent_id: null
+      });
+      expect(retryState?.next_attempt_at).toBeTruthy();
+
+      await env.DB.prepare(
+        "UPDATE tasks SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'queued'"
+      ).bind(retryTaskId).run();
+      await runCron();
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id, next_attempt_at FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null; next_attempt_at: string | null }>();
       expect(retryState).toMatchObject({
         status: "running",
         attempts: 3,
-        assigned_agent_id: retryWorkerPayload.agent.id
+        assigned_agent_id: retryWorkerPayload.agent.id,
+        next_attempt_at: null
       });
 
       await env.DB.prepare(
