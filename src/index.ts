@@ -1195,7 +1195,7 @@ function mergeCoordinatorLabel(existing: string | null | undefined, incoming: st
 }
 
 function isTransientCoordinatorFailure(reason: string): boolean {
-  const match = reason.match(/(?:HTTP |http_)(\\d{3})/);
+  const match = reason.match(/(?:HTTP |http_)(\d{3})/);
   const status = match ? Number(match[1]) : null;
   return status === 429 || (status !== null && status >= 500) ||
     /timeout|temporar|network|connection reset|econnreset|eai_again|rate limit/i.test(reason);
@@ -1210,7 +1210,7 @@ async function failCoordinatorTask(
   reason: string,
   runMetadata?: Pick<HermesRunStatus, "provider" | "model" | "usage">
 ): Promise<void> {
-  const httpStatusMatch = reason.match(/(?:HTTP |http_)(\\d{3})/);
+  const httpStatusMatch = reason.match(/(?:HTTP |http_)(\d{3})/);
   const httpStatus = httpStatusMatch ? Number(httpStatusMatch[1]) : null;
   const retryablePlan = run.phase === "plan" &&
     task.attempts < task.max_attempts &&
