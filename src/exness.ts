@@ -29,8 +29,9 @@ function hexToBytes(value: string): Uint8Array {
 
 function privateKeyMaterial(secret: string): { pkcs8: Uint8Array; expectedPublicKey?: Uint8Array } {
   const trimmed = secret.trim();
-  if (/^[a-fA-F0-9\\s]{128}$/.test(trimmed)) {
-    const keyBytes = hexToBytes(trimmed.replace(/\\s/g, ""));
+  const compactHex = trimmed.replace(/\\s/g, "");
+  if (/^[a-fA-F0-9]{128}$/.test(compactHex)) {
+    const keyBytes = hexToBytes(compactHex);
     const seed = keyBytes.slice(0, 32);
     return {
       pkcs8: hexToBytes(PKCS8_ED25519_PREFIX + Array.from(seed, b => b.toString(16).padStart(2, "0")).join("")),
