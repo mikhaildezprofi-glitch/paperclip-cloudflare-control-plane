@@ -210,6 +210,27 @@ describe("Worker routes", () => {
     }
   });
 
+  it("requires administrator authentication for Exness read-only status", async () => {
+    const response = await worker.fetch(new Request("https://example.test/api/exness/status"), env);
+    expect(response.status).toBe(401);
+  });
+
+  it("does not call Exness when read-only credentials are missing", async () => {
+    const response = await worker.fetch(new Request("https://example.test/api/exness/status", {
+      headers: { authorization: "Bearer test-secret" }
+    }), env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ connected: false, error: "exness_secrets_missing" });
+  });
+
+  it("rejects non-GET Exness requests before any upstream call", async () => {
+    const response = await worker.fetch(new Request("https://example.test/api/exness/status", {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret" }
+    }), env);
+    expect(response.status).toBe(405);
+  });
+
   it("serves the static dashboard outside API routes", async () => {
     const response = await worker.fetch(new Request("https://example.test/"), env);
     expect(await response.text()).toBe("dashboard");
