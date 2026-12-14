@@ -80,7 +80,7 @@ async function signedGetHeaders(apiKey: string, signingKey: CryptoKey, path: str
 
 function safeHttpsUrl(value: string, allowedHosts?: string[]): URL {
   const url = new URL(value);
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || (url.port !== "" && url.port !== "443")) {
     throw new Error("invalid_https_endpoint");
   }
   if (allowedHosts && !allowedHosts.includes(url.hostname.toLowerCase())) {
@@ -134,7 +134,7 @@ function publicError(error: unknown, stage: "discovery" | "account"): Response {
       http_status: error.status,
       ...(error.code === undefined ? {} : { code: error.code }),
       ...(error.errorMessage === undefined ? {} : { error_message: error.errorMessage })
-    }, { status: error.status >= 400 && error.status < 600 ? 502 : 502 });
+    }, { status: 502 });
   }
   const reason = error instanceof Error ? error.message : "unknown_error";
   const allowed = new Set([
