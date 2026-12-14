@@ -29,7 +29,7 @@ function hexToBytes(value: string): Uint8Array {
 
 function privateKeyMaterial(secret: string): { pkcs8: Uint8Array; expectedPublicKey?: Uint8Array } {
   const trimmed = secret.trim();
-  const compactHex = trimmed.replace(/\\s/g, "");
+  const compactHex = trimmed.replace(/\s/g, "");
   if (/^[a-fA-F0-9]{128}$/.test(compactHex)) {
     const keyBytes = hexToBytes(compactHex);
     const seed = keyBytes.slice(0, 32);
@@ -38,9 +38,9 @@ function privateKeyMaterial(secret: string): { pkcs8: Uint8Array; expectedPublic
       expectedPublicKey: keyBytes.slice(32)
     };
   }
-  const pem = trimmed.match(/^-----BEGIN PRIVATE KEY-----\\s*([\\s\\S]+?)\\s*-----END PRIVATE KEY-----$/);
+  const pem = trimmed.match(/^-----BEGIN PRIVATE KEY-----\s*([\s\S]+?)\s*-----END PRIVATE KEY-----$/);
   if (pem) {
-    const binary = atob(pem[1].replace(/\\s/g, ""));
+    const binary = atob(pem[1].replace(/\s/g, ""));
     return { pkcs8: Uint8Array.from(binary, char => char.charCodeAt(0)) };
   }
   throw new Error("unsupported_private_key_format");
