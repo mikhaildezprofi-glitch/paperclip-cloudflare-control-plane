@@ -27,29 +27,48 @@ function hexToBytes(value: string): Uint8Array {
   return bytes;
 }
 
-function privateKeyPkcs8(secret: string): Uint8Array {
+function privateKeyMaterial(secret: string): { pkcs8: Uint8Array; expectedPublicKey?: Uint8Array } {
   const trimmed = secret.trim();
-  if (/^[a-fA-F0-9]{128}$/.test(trimmed)) {
-    const keyBytes = hexToBytes(trimmed);
+  if (/^[a-fA-F0-9\\s]{128}$/.test(trimmed)) {
+    const keyBytes = hexToBytes(trimmed.replace(/\\s/g, ""));
     const seed = keyBytes.slice(0, 32);
-    return hexToBytes(PKCS8_ED25519_PREFIX + Array.from(seed, b => b.toString(16).padStart(2, "0")).join(""));
+    return {
+      pkcs8: hexToBytes(PKCS8_ED25519_PREFIX + Array.from(seed, b => b.toString(16).padStart(2, "0")).join("")),
+      expectedPublicKey: keyBytes.slice(32)
+    };
   }
-  const pem = trimmed.match(/^-----BEGIN PRIVATE KEY-----\s*([\s\S]+?)\s*-----END PRIVATE KEY-----$/);
+  const pem = trimmed.match(/^-----BEGIN PRIVATE KEY-----\\s*([\\s\\S]+?)\\s*-----END PRIVATE KEY-----$/);
   if (pem) {
-    const binary = atob(pem[1].replace(/\s/g, ""));
-    return Uint8Array.from(binary, char => char.charCodeAt(0));
+    const binary = atob(pem[1].replace(/\\s/g, ""));
+    return { pkcs8: Uint8Array.from(binary, char => char.charCodeAt(0)) };
   }
   throw new Error("unsupported_private_key_format");
 }
 
 async function importSigningKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
+  const material = privateKeyMaterial(secret);
+  const privateKey = await crypto.subtle.importKey(
     "pkcs8",
-    privateKeyPkcs8(secret),
+    material.pkcs8,
     { name: "Ed25519" },
     false,
     ["sign"]
   );
+  if (material.expectedPublicKey) {
+    const publicKey = await crypto.subtle.importKey(
+      "raw",
+      material.expectedPublicKey,
+      { name: "Ed25519" },
+      false,
+      ["verify"]
+    );
+    const challenge = new TextEncoder().encode("exness-ed25519-key-pair-check");
+    const signature = await crypto.subtle.sign("Ed25519", privateKey, challenge);
+    if (!await crypto.subtle.verify("Ed25519", publicKey, signature, challenge)) {
+      throw new Error("invalid_private_key_format");
+    }
+  }
+  return privateKey;
 }
 
 async function signedGetHeaders(apiKey: string, signingKey: CryptoKey, path: string): Promise<Headers> {
@@ -80,7 +99,7 @@ async function signedGetHeaders(apiKey: string, signingKey: CryptoKey, path: str
 
 function safeHttpsUrl(value: string, allowedHosts?: string[]): URL {
   const url = new URL(value);
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || (url.port !== "" && url.port !== "443")) {
+  if (url.protocol !== "https:" || url.username || url.password || (url.pathname !== "" && url.pathname !== "/") || url.search || url.hash || (url.port !== "" && url.port !== "443")) {
     throw new Error("invalid_https_endpoint");
   }
   if (allowedHosts && !allowedHosts.includes(url.hostname.toLowerCase())) {
@@ -162,7 +181,7 @@ export async function handleExnessReadOnlyStatus(env: ExnessEnv): Promise<Respon
   if (!apiKey || !privateKeyText || !accountId || !gatewayText) {
     return Response.json({ connected: false, error: "exness_secrets_missing" }, { status: 503 });
   }
-  if (!/^[0-9]{1,20}$/.test(accountId)) {
+  if (!/^[1-9][0-9]{0,19}$/.test(accountId) || BigInt(accountId) > 18446744073709551615n) {
     return Response.json({ connected: false, error: "invalid_account_id_format" }, { status: 503 });
   }
 
