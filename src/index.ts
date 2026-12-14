@@ -1,3 +1,4 @@
+import { handleExnessReadOnlyStatus } from "./exness";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -18,6 +19,10 @@ export interface Env {
   APP_ENV?: string;
   HERMES_API_URL?: string;
   HERMES_API_KEY?: string;
+  EXNESS_API_KEY?: string;
+  EXNESS_SECRET_KEY?: string;
+  EXNESS_ACCOUNT_ID?: string;
+  EXNESS_DISCOVERY_BASE_URL?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -413,6 +418,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
     return checkHermesSafety(env);
+  }
+
+  if (url.pathname === "/api/exness/status") {
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    return handleExnessReadOnlyStatus(env);
   }
 
   if (request.method === "GET" && url.pathname === "/api/organizations") {
