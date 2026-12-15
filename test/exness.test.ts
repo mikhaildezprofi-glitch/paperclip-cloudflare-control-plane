@@ -9,8 +9,8 @@ function decodeBase64Url(value: string): Uint8Array {
 }
 
 async function makeSigningKey() {
-  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey) as ArrayBuffer);
   const publicKey = await crypto.subtle.exportKey("raw", pair.publicKey);
   const binary = Array.from(pkcs8, byte => String.fromCharCode(byte)).join("");
   const pem = "-----BEGIN PRIVATE KEY-----\n" + btoa(binary) + "\n-----END PRIVATE KEY-----";
@@ -102,7 +102,7 @@ describe("Exness read-only account discovery", () => {
 
   it("fails closed without calling Exness when credentials are missing", async () => {
     const env = makeEnv("");
-    env.EXNESS_API_KEY = undefined;
+    env.EXNESS_API_KEY = "";
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock as typeof fetch;
 
