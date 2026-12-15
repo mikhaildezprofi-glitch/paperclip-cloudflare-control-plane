@@ -1,0 +1,1024 @@
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import workerModule from "../src/index";
+import { describe, expect, it } from "vitest";
+
+const worker = workerModule as unknown as {
+  fetch(request: Request, env: Cloudflare.Env): Promise<Response>;
+  scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext): Promise<void>;
+};
+
+async function api(path: string, method = "GET", body?: unknown, token = "integration-admin-token"): Promise<Response> {
+  return worker.fetch(new Request("https://paperclip.test" + path, {
+    method,
+    headers: {
+      authorization: "Bearer " + token,
+      ...(body === undefined ? {} : { "content-type": "application/json" })
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  }), env);
+}
+
+async function runCron(): Promise<void> {
+  const context = createExecutionContext();
+  await worker.scheduled({} as ScheduledController, env, context);
+  await waitOnExecutionContext(context);
+}
+
+describe("Paperclip D1 and Hermes integration", () => {
+  it("applies security headers to API, health, and static asset responses", async () => {
+    const health = await worker.fetch(new Request("https://paperclip.test/health"), env);
+    expect(health.status).toBe(200);
+    expect(health.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(health.headers.get("x-frame-options")).toBe("DENY");
+    expect(health.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(health.headers.get("permissions-policy")).toContain("camera=()");
+    expect(health.headers.get("strict-transport-security")).toBe("max-age=15552000");
+
+    const asset = await worker.fetch(new Request("https://paperclip.test/"), env);
+    expect(asset.headers.get("x-frame-options")).toBe("DENY");
+    expect(asset.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("applies every migration and completes task → plan → worker → summary", async () => {
+    const migrationCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM d1_migrations"
+    ).first<{ total: number }>();
+    expect(migrationCount?.total).toBe(9);
+
+    const originalFetch = globalThis.fetch;
+    const runRequests: Array<{ run_id: string; session_id: string }> = [];
+    const admissionAttempts: Array<{ session_id: string; idempotency_key: string }> = [];
+    const phaseAttempts = { plan: 0, summary: 0 };
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/capabilities") {
+        return Response.json({
+          platform: "hermes-agent",
+          model: "test-hermes",
+          auth: { required: true },
+          features: { responses_api: true }
+        });
+      }
+      if (url.pathname === "/v1/toolsets") {
+        return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+      }
+      if (url.pathname === "/v1/runs" && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as { session_id: string };
+        const phase = payload.session_id.endsWith("-summary") ? "summary" : "plan";
+        const idempotencyKey = new Headers(init.headers).get("idempotency-key") ?? "";
+        admissionAttempts.push({ session_id: payload.session_id, idempotency_key: idempotencyKey });
+        phaseAttempts[phase] += 1;
+        if (phaseAttempts[phase] === 1) {
+          return Response.json({ error: "simulated_rate_limit" }, { status: 503 });
+        }
+        const runId = phase === "summary" ? "run_summary01" : "run_plan0001";
+        runRequests.push({ run_id: runId, session_id: payload.session_id });
+        return Response.json({ run_id: runId, status: "started" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/runs/run_plan0001") {
+        return Response.json({
+          run_id: "run_plan0001",
+          status: "completed",
+          output: JSON.stringify({
+            subtasks: [{
+              title: "Выполнить проверку",
+              description: "Проверить интеграционный сценарий",
+              priority: 2
+            }],
+            summary: "План сформирован"
+          })
+        });
+      }
+      if (url.pathname === "/v1/runs/run_summary01") {
+        return Response.json({
+          run_id: "run_summary01",
+          status: "completed",
+          output: JSON.stringify({ summary: "Подзадача успешно выполнена." })
+        });
+      }
+      return Response.json({ error: "unexpected_test_request", path: url.pathname }, { status: 500 });
+    };
+
+    try {
+      const oversizedBodyResponse = await worker.fetch(new Request("https://paperclip.test/api/organizations", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer integration-admin-token",
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ name: "x".repeat(70 * 1024) })
+      }), env);
+      expect(oversizedBodyResponse.status).toBe(400);
+      expect(await oversizedBodyResponse.json()).toMatchObject({ error: "invalid_organization_name" });
+
+      const organizationResponse = await api("/api/organizations", "POST", { name: "Integration Org" });
+      expect(organizationResponse.status).toBe(201);
+      const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+      const organizationId = organizationPayload.organization.id;
+
+      const coordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Hermes Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      expect(coordinatorResponse.status).toBe(201);
+      const coordinatorPayload = await coordinatorResponse.json() as { agent: { id: string }; agent_token: string };
+
+      const workerResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Test Worker",
+        role: "worker",
+        provider: "test"
+      });
+      expect(workerResponse.status).toBe(201);
+      const workerPayload = await workerResponse.json() as { agent: { id: string }; agent_token: string };
+
+      const taskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Интеграционная задача",
+        description: "Проверить полный цикл координатора",
+        priority: 2
+      });
+      expect(taskResponse.status).toBe(201);
+      const taskPayload = await taskResponse.json() as { task: { id: string } };
+      const taskId = taskPayload.task.id;
+
+      // First Cron claims the queued root task for the coordinator.
+      await runCron();
+      let root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
+        .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
+      expect(root).toMatchObject({ status: "running", assigned_agent_id: coordinatorPayload.agent.id });
+
+      // The first admission is rate-limited; the next Cron retries with the same idempotency key.
+      await runCron();
+      expect(runRequests).toHaveLength(0);
+      expect(admissionAttempts).toHaveLength(1);
+      await runCron();
+      expect(runRequests).toHaveLength(1);
+      expect(runRequests[0].session_id).toContain("-attempt-1");
+      expect(admissionAttempts[1].idempotency_key).toBe(admissionAttempts[0].idempotency_key);
+
+      // The next Cron receives the plan and dispatches its child to a worker.
+      await runCron();
+      const child = await env.DB.prepare(
+        "SELECT id, status, assigned_agent_id FROM tasks WHERE parent_task_id = ?"
+      ).bind(taskId).first<{ id: string; status: string; assigned_agent_id: string }>();
+      expect(child).toMatchObject({ status: "running", assigned_agent_id: workerPayload.agent.id });
+      const listedTasksResponse = await api("/api/tasks");
+      const listedTasksPayload = await listedTasksResponse.json() as { tasks: Array<{ id: string; task_depth: number }> };
+      expect(listedTasksPayload.tasks.find(item => item.id === child?.id)?.task_depth).toBe(1);
+
+      // The coordinator stays working while its child is active; rejected parent
+      // completion must not release it or modify the running child.
+      const prematureParentFinish = await api("/api/tasks/" + taskId + "/finish", "POST", { status: "succeeded" });
+      expect(prematureParentFinish.status).toBe(409);
+      const pendingTreeAgents = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id IN (?, ?)"
+      ).bind(coordinatorPayload.agent.id, workerPayload.agent.id).all<{ status: string }>();
+      expect(pendingTreeAgents.results?.every(item => item.status === "working")).toBe(true);
+      const pendingChildState = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(child?.id).first<{ status: string }>();
+      expect(pendingChildState?.status).toBe("running");
+
+      const workerTaskResponse = await worker.fetch(new Request("https://paperclip.test/agent/task", {
+        headers: { authorization: "Bearer " + workerPayload.agent_token }
+      }), env);
+      expect(workerTaskResponse.status).toBe(200);
+      expect(await workerTaskResponse.json()).toMatchObject({ task: { id: child?.id } });
+
+      const completeResponse = await worker.fetch(new Request("https://paperclip.test/agent/tasks/" + child?.id + "/complete", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + workerPayload.agent_token,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ status: "succeeded", summary: "Проверка завершена успешно" })
+      }), env);
+      expect(completeResponse.status).toBe(200);
+      const releasedWorkerAfterCompletion = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(workerPayload.agent.id).first<{ status: string }>();
+      expect(releasedWorkerAfterCompletion?.status).toBe("idle");
+      const coordinatorDuringSummary = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(coordinatorPayload.agent.id).first<{ status: string }>();
+      expect(coordinatorDuringSummary?.status).toBe("working");
+
+      // Summary admission is also retried with a stable idempotency key after a simulated outage.
+      await runCron();
+      expect(admissionAttempts).toHaveLength(3);
+      await runCron();
+      expect(runRequests).toHaveLength(2);
+      expect(runRequests[1].session_id).toContain("-summary");
+      expect(admissionAttempts[3].idempotency_key).toBe(admissionAttempts[2].idempotency_key);
+
+      // The next Cron receives and commits the summary.
+      await runCron();
+
+      root = await env.DB.prepare("SELECT status, assigned_agent_id FROM tasks WHERE id = ?")
+        .bind(taskId).first<{ status: string; assigned_agent_id: string }>();
+      expect(root?.status).toBe("succeeded");
+      const coordinatorAfterRootSuccess = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(coordinatorPayload.agent.id).first<{ status: string }>();
+      expect(coordinatorAfterRootSuccess?.status).toBe("idle");
+      const finalEvent = await env.DB.prepare(
+        "SELECT message FROM task_events WHERE task_id = ? AND event_type = 'succeeded' ORDER BY created_at DESC LIMIT 1"
+      ).bind(taskId).first<{ message: string }>();
+
+      expect(finalEvent?.message).toBe("Подзадача успешно выполнена.");
+      const conflictingTerminalInsert = await env.DB.prepare(
+        "INSERT OR IGNORE INTO task_events (id, task_id, event_type, message) VALUES (?, ?, 'cancelled', 'Conflicting terminal event must be rejected')"
+      ).bind(crypto.randomUUID(), taskId).run();
+      expect(conflictingTerminalInsert.meta.changes).toBe(0);
+      const persistedTerminalEventCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(taskId).first<{ total: number }>();
+      expect(persistedTerminalEventCount?.total).toBe(1);
+
+      // Fill the remaining daily budget, then prove a 21st new run is not admitted.
+      const quotaSeedStatements: D1PreparedStatement[] = [];
+      for (let index = 0; index < 18; index += 1) {
+        const seedTaskId = crypto.randomUUID();
+        quotaSeedStatements.push(env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, ?, '', 3, 'succeeded')"
+        ).bind(seedTaskId, organizationId, "Quota seed " + index));
+        quotaSeedStatements.push(env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, 1, 'plan', ?, 'completed')"
+        ).bind(crypto.randomUUID(), seedTaskId, "quota-seed-key-" + index));
+      }
+      await env.DB.batch(quotaSeedStatements);
+
+      const limitedTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: organizationId,
+        title: "Задача сверх дневной квоты",
+        description: "Не должна запускать Hermes",
+        priority: 1
+      });
+      const limitedTaskPayload = await limitedTaskResponse.json() as { task: { id: string } };
+      const limitedTaskId = limitedTaskPayload.task.id;
+      const assignLimited = await api("/api/tasks/" + limitedTaskId + "/assign", "POST", {
+        agent_id: coordinatorPayload.agent.id
+      });
+      expect(assignLimited.status).toBe(200);
+
+      await runCron();
+      const limitedTask = await env.DB.prepare("SELECT status FROM tasks WHERE id = ?")
+        .bind(limitedTaskId).first<{ status: string }>();
+      expect(limitedTask?.status).toBe("failed");
+      const totalRuns = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')"
+      ).first<{ total: number }>();
+      expect(totalRuns?.total).toBe(20);
+      const rejectedRun = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ?"
+      ).bind(limitedTaskId).first<{ total: number }>();
+
+      expect(rejectedRun?.total).toBe(0);
+
+      // Verify expired worker leases are retried, while exhausted attempts fail closed.
+      const secondWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: organizationId,
+        name: "Lease Recovery Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const secondWorkerPayload = await secondWorkerResponse.json() as { agent: { id: string } };
+      const retryParentId = crypto.randomUUID();
+      const exhaustedParentId = crypto.randomUUID();
+      const retryChildId = crypto.randomUUID();
+      const exhaustedChildId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, 'Retry parent', '', 3, 'succeeded')"
+        ).bind(retryParentId, organizationId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status) VALUES (?, ?, 'Exhausted parent', '', 3, 'succeeded')"
+        ).bind(exhaustedParentId, organizationId),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(workerPayload.agent.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(secondWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired retry task', '', 2, 'running', ?, ?, 1, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(retryChildId, organizationId, workerPayload.agent.id, retryParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired exhausted task', '', 2, 'running', ?, ?, 1, 3, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(exhaustedChildId, organizationId, secondWorkerPayload.agent.id, exhaustedParentId)
+      ]);
+
+      const heartbeatResponse = await worker.fetch(new Request("https://paperclip.test/agent/heartbeat", {
+        method: "POST",
+        headers: { authorization: "Bearer " + workerPayload.agent_token }
+      }), env);
+      expect(heartbeatResponse.status).toBe(200);
+      const leaseAfterLateHeartbeat = await env.DB.prepare(
+        "SELECT lease_expires_at FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ lease_expires_at: string }>();
+      expect(leaseAfterLateHeartbeat?.lease_expires_at).toBe("2000-01-01T00:00:00.000Z");
+
+      const latePollingResponse = await worker.fetch(new Request("https://paperclip.test/agent/task", {
+        headers: { authorization: "Bearer " + workerPayload.agent_token }
+      }), env);
+      expect(latePollingResponse.status).toBe(200);
+      expect(await latePollingResponse.json()).toMatchObject({ task: null });
+
+      const lateCompletionResponse = await worker.fetch(new Request("https://paperclip.test/agent/tasks/" + retryChildId + "/complete", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + workerPayload.agent_token,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ status: "succeeded", summary: "Late completion must be rejected" })
+      }), env);
+      expect(lateCompletionResponse.status).toBe(409);
+      expect(await lateCompletionResponse.json()).toMatchObject({ error: "task_completion_conflict" });
+
+      await runCron();
+      const retriedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(retryChildId).first<{ status: string; assigned_agent_id: string; attempts: number }>();
+      expect(retriedChild).toMatchObject({
+        status: "running",
+        assigned_agent_id: workerPayload.agent.id,
+        attempts: 2
+      });
+      const exhaustedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(exhaustedChildId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+      expect(exhaustedChild).toMatchObject({ status: "failed", assigned_agent_id: secondWorkerPayload.agent.id, attempts: 3 });
+      const releasedWorker = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(secondWorkerPayload.agent.id).first<{ status: string }>();
+      expect(releasedWorker?.status).toBe("idle");
+      const retryEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued' AND message LIKE '%попытка 1'"
+      ).bind(retryChildId).first<{ total: number }>();
+      expect(retryEvent?.total).toBe(1);
+      const exhaustedEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'failed' AND message LIKE '%попыток (3)'"
+      ).bind(exhaustedChildId).first<{ total: number }>();
+      expect(exhaustedEvent?.total).toBe(1);
+
+      // Administrative cancellation cascades through active and queued descendants.
+      const cancelOrgResponse = await api("/api/organizations", "POST", { name: "Cancellation Cascade Org" });
+      const cancelOrgPayload = await cancelOrgResponse.json() as { organization: { id: string } };
+      const cancelCoordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: cancelOrgPayload.organization.id,
+        name: "Cancellation Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const cancelCoordinatorPayload = await cancelCoordinatorResponse.json() as { agent: { id: string } };
+      const cancelWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: cancelOrgPayload.organization.id,
+        name: "Cancellation Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const cancelWorkerPayload = await cancelWorkerResponse.json() as { agent: { id: string } };
+      const cancelParentId = crypto.randomUUID();
+      const cancelChildId = crypto.randomUUID();
+      const cancelGrandchildId = crypto.randomUUID();
+      const cancelRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(cancelCoordinatorPayload.agent.id),
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(cancelWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Cancellation parent', '', 2, 'running', ?, 0, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(cancelParentId, cancelOrgPayload.organization.id, cancelCoordinatorPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Cancellation child', '', 2, 'running', ?, ?, 1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes'))"
+        ).bind(cancelChildId, cancelOrgPayload.organization.id, cancelWorkerPayload.agent.id, cancelParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Cancellation grandchild', '', 2, 'queued', ?, 2)"
+        ).bind(cancelGrandchildId, cancelOrgPayload.organization.id, cancelChildId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, lease_owner, lease_expires_at) VALUES (?, ?, 1, 'plan', ?, 'running', 'cancel-test-owner', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))"
+        ).bind(cancelRunId, cancelParentId, "cancel-test-request-key")
+      ]);
+
+      const cancelResponse = await api("/api/tasks/" + cancelParentId + "/finish", "POST", { status: "cancelled" });
+      expect(cancelResponse.status).toBe(200);
+      expect(await cancelResponse.json()).toMatchObject({
+        finished: true,
+        task_id: cancelParentId,
+        status: "cancelled",
+        descendants_cancelled: 2
+      });
+      const cancelledTree = await env.DB.prepare(
+        "SELECT id, status FROM tasks WHERE id IN (?, ?, ?) ORDER BY task_depth"
+      ).bind(cancelParentId, cancelChildId, cancelGrandchildId).all<{ id: string; status: string }>();
+      expect(cancelledTree.results).toHaveLength(3);
+      expect(cancelledTree.results?.every(item => item.status === "cancelled")).toBe(true);
+      const cancelledRun = await env.DB.prepare(
+        "SELECT status, lease_owner, lease_expires_at FROM coordinator_runs WHERE id = ?"
+      ).bind(cancelRunId).first<{ status: string; lease_owner: string | null; lease_expires_at: string | null }>();
+      expect(cancelledRun).toMatchObject({ status: "cancelled", lease_owner: null, lease_expires_at: null });
+      const cancellationAgents = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id IN (?, ?) ORDER BY id"
+      ).bind(cancelCoordinatorPayload.agent.id, cancelWorkerPayload.agent.id).all<{ status: string }>();
+      expect(cancellationAgents.results?.every(item => item.status === "idle")).toBe(true);
+      const cancellationEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?, ?) AND event_type = 'cancelled'"
+      ).bind(cancelParentId, cancelChildId, cancelGrandchildId).first<{ total: number }>();
+      expect(cancellationEvents?.total).toBe(3);
+
+      // A stale working agent without an active task must not receive a task from a failed claim.
+      const staleAgentOrgResponse = await api("/api/organizations", "POST", { name: "Stale Agent Claim Org" });
+      const staleAgentOrgPayload = await staleAgentOrgResponse.json() as { organization: { id: string } };
+      const staleAgentResponse = await api("/api/agents", "POST", {
+        organization_id: staleAgentOrgPayload.organization.id,
+        name: "Stale Working Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const staleAgentPayload = await staleAgentResponse.json() as { agent: { id: string } };
+      const staleAgentTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: staleAgentOrgPayload.organization.id,
+        title: "Task after stale agent state",
+        description: "The first claim must fail cleanly",
+        priority: 2
+      });
+      const staleAgentTaskPayload = await staleAgentTaskResponse.json() as { task: { id: string } };
+      await env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?")
+        .bind(staleAgentPayload.agent.id).run();
+      const staleClaimResponse = await api("/api/tasks/" + staleAgentTaskPayload.task.id + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(staleClaimResponse.status).toBe(409);
+      const afterStaleClaim = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(staleAgentTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(afterStaleClaim).toMatchObject({ status: "queued", assigned_agent_id: null });
+      const repairedStaleAgent = await env.DB.prepare(
+        "SELECT status, claim_token FROM agents WHERE id = ?"
+      ).bind(staleAgentPayload.agent.id).first<{ status: string; claim_token: string | null }>();
+      expect(repairedStaleAgent).toMatchObject({ status: "idle", claim_token: null });
+      const retryStaleClaim = await api("/api/tasks/" + staleAgentTaskPayload.task.id + "/assign", "POST", {
+        agent_id: staleAgentPayload.agent.id
+      });
+      expect(retryStaleClaim.status).toBe(200);
+      const afterSuccessfulStaleRetry = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(staleAgentTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(afterSuccessfulStaleRetry).toMatchObject({
+        status: "running",
+        assigned_agent_id: staleAgentPayload.agent.id
+      });
+
+      // Concurrent terminal completion requests must create only one terminal event.
+      const completionRaceOrgResponse = await api("/api/organizations", "POST", { name: "Completion Race Org" });
+      const completionRaceOrgPayload = await completionRaceOrgResponse.json() as { organization: { id: string } };
+      const completionRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: completionRaceOrgPayload.organization.id,
+        name: "Completion Race Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const completionRaceAgentPayload = await completionRaceAgentResponse.json() as { agent: { id: string }; agent_token: string };
+      const completionRaceParentId = crypto.randomUUID();
+      const completionRaceTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Completed fixture parent', '', 3, 'succeeded', 0)"
+        ).bind(completionRaceParentId, completionRaceOrgPayload.organization.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Concurrent completion task', '', 2, 'queued', ?, 1)"
+        ).bind(completionRaceTaskId, completionRaceOrgPayload.organization.id, completionRaceParentId)
+      ]);
+      const completionRaceAssignment = await api("/api/tasks/" + completionRaceTaskId + "/assign", "POST", {
+        agent_id: completionRaceAgentPayload.agent.id
+      });
+      expect(completionRaceAssignment.status).toBe(200);
+      const completionRequests = await Promise.all([1, 2].map(() => worker.fetch(
+        new Request("https://paperclip.test/agent/tasks/" + completionRaceTaskId + "/complete", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + completionRaceAgentPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Concurrent completion" })
+        }), env
+      )));
+      const completionStatuses = completionRequests.map(response => response.status);
+      expect(completionStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(completionStatuses.every(status => [200, 404, 409].includes(status))).toBe(true);
+      const terminalEventCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(completionRaceTaskId).first<{ total: number }>();
+      expect(terminalEventCount?.total).toBe(1);
+      const completionRaceAgentState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(completionRaceAgentPayload.agent.id).first<{ status: string }>();
+      expect(completionRaceAgentState?.status).toBe("idle");
+
+      // Administrator cancellation racing with worker completion must have one terminal winner.
+      const cancelRaceOrgResponse = await api("/api/organizations", "POST", { name: "Cancellation Completion Race Org" });
+      const cancelRaceOrgPayload = await cancelRaceOrgResponse.json() as { organization: { id: string } };
+      const cancelRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: cancelRaceOrgPayload.organization.id,
+        name: "Cancellation Race Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const cancelRaceAgentPayload = await cancelRaceAgentResponse.json() as { agent: { id: string }; agent_token: string };
+      const cancelRaceParentId = crypto.randomUUID();
+      const cancelRaceTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Cancellation race parent', '', 3, 'succeeded', 0)"
+        ).bind(cancelRaceParentId, cancelRaceOrgPayload.organization.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Concurrent cancellation task', '', 2, 'queued', ?, 1)"
+        ).bind(cancelRaceTaskId, cancelRaceOrgPayload.organization.id, cancelRaceParentId)
+      ]);
+      const cancelRaceAssignment = await api("/api/tasks/" + cancelRaceTaskId + "/assign", "POST", {
+        agent_id: cancelRaceAgentPayload.agent.id
+      });
+      expect(cancelRaceAssignment.status).toBe(200);
+      const [adminCancelRaceResponse, workerCompleteRaceResponse] = await Promise.all([
+        api("/api/tasks/" + cancelRaceTaskId + "/finish", "POST", { status: "cancelled" }),
+        worker.fetch(new Request("https://paperclip.test/agent/tasks/" + cancelRaceTaskId + "/complete", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + cancelRaceAgentPayload.agent_token,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ status: "succeeded", summary: "Completion raced with cancellation" })
+        }), env)
+      ]);
+      const cancellationRaceStatuses = [adminCancelRaceResponse.status, workerCompleteRaceResponse.status];
+      expect(cancellationRaceStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(cancellationRaceStatuses.every(status => [200, 404, 409].includes(status))).toBe(true);
+      const cancellationRaceTaskState = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id = ?"
+      ).bind(cancelRaceTaskId).first<{ status: string }>();
+      expect(["succeeded", "cancelled"]).toContain(cancellationRaceTaskState?.status);
+      const cancellationRaceTerminalEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type IN ('succeeded', 'failed', 'cancelled')"
+      ).bind(cancelRaceTaskId).first<{ total: number }>();
+      expect(cancellationRaceTerminalEvents?.total).toBe(1);
+      const cancellationRaceAgentState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(cancelRaceAgentPayload.agent.id).first<{ status: string }>();
+      expect(cancellationRaceAgentState?.status).toBe("idle");
+
+      // Expired coordinator lease cancels its task tree, releases workers, and retries the parent.
+      const expiredParentOrgResponse = await api("/api/organizations", "POST", { name: "Expired Coordinator Recovery Org" });
+      const expiredParentOrgPayload = await expiredParentOrgResponse.json() as { organization: { id: string } };
+      const expiredCoordinatorResponse = await api("/api/agents", "POST", {
+        organization_id: expiredParentOrgPayload.organization.id,
+        name: "Expired Parent Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const expiredCoordinatorPayload = await expiredCoordinatorResponse.json() as { agent: { id: string } };
+      const expiredWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: expiredParentOrgPayload.organization.id,
+        name: "Expired Parent Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const expiredWorkerPayload = await expiredWorkerResponse.json() as { agent: { id: string } };
+      const expiredParentId = crypto.randomUUID();
+      const expiredChildId = crypto.randomUUID();
+      const expiredGrandchildId = crypto.randomUUID();
+      const expiredRunId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(expiredCoordinatorPayload.agent.id),
+        env.DB.prepare("UPDATE agents SET status = 'working' WHERE id = ?").bind(expiredWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Expired coordinator parent', '', 1, 'running', ?, 0, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(expiredParentId, expiredParentOrgPayload.organization.id, expiredCoordinatorPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, lease_expires_at) VALUES (?, ?, 'Expired coordinator child', '', 2, 'running', ?, ?, 1, 1, '2000-01-01T00:00:00.000Z')"
+        ).bind(expiredChildId, expiredParentOrgPayload.organization.id, expiredWorkerPayload.agent.id, expiredParentId),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Expired coordinator grandchild', '', 2, 'queued', ?, 2)"
+        ).bind(expiredGrandchildId, expiredParentOrgPayload.organization.id, expiredChildId),
+        env.DB.prepare(
+          "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status, lease_owner, lease_expires_at) VALUES (?, ?, 1, 'plan', ?, 'running', 'expired-parent-owner', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))"
+        ).bind(expiredRunId, expiredParentId, "expired-parent-run-key")
+      ]);
+
+      await runCron();
+      const recoveredParent = await env.DB.prepare(
+        "SELECT status, assigned_agent_id, attempts FROM tasks WHERE id = ?"
+      ).bind(expiredParentId).first<{ status: string; assigned_agent_id: string | null; attempts: number }>();
+      expect(recoveredParent).toMatchObject({
+        status: "running",
+        assigned_agent_id: expiredCoordinatorPayload.agent.id,
+        attempts: 2
+      });
+      const expiredDescendants = await env.DB.prepare(
+        "SELECT status FROM tasks WHERE id IN (?, ?) ORDER BY task_depth"
+      ).bind(expiredChildId, expiredGrandchildId).all<{ status: string }>();
+      expect(expiredDescendants.results?.every(item => item.status === "cancelled")).toBe(true);
+      const expiredRun = await env.DB.prepare(
+        "SELECT status, lease_owner FROM coordinator_runs WHERE id = ?"
+      ).bind(expiredRunId).first<{ status: string; lease_owner: string | null }>();
+      expect(expiredRun).toMatchObject({ status: "cancelled", lease_owner: null });
+      const expiredWorkerState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(expiredWorkerPayload.agent.id).first<{ status: string }>();
+      expect(expiredWorkerState?.status).toBe("idle");
+      const expiredChildEvents = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id IN (?, ?) AND event_type = 'cancelled'"
+      ).bind(expiredChildId, expiredGrandchildId).first<{ total: number }>();
+      expect(expiredChildEvents?.total).toBe(2);
+      const expiredParentRetryEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'requeued'"
+      ).bind(expiredParentId).first<{ total: number }>();
+      expect(expiredParentRetryEvent?.total).toBe(1);
+      // Clean up the retried root so it cannot interfere with later Cron race fixtures.
+      await env.DB.batch([
+        env.DB.prepare("UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL WHERE id = ? AND status = 'running'").bind(expiredParentId),
+        env.DB.prepare("UPDATE agents SET status = 'idle' WHERE id = ?").bind(expiredCoordinatorPayload.agent.id)
+      ]);
+
+      // Repeated lease expiry must increment attempts only on successful redispatch.
+      // Two overlapping Cron runs must not consume two attempts or duplicate retry events.
+      const retryOrgResponse = await api("/api/organizations", "POST", { name: "Lease Retry Exhaustion Org" });
+      const retryOrgPayload = await retryOrgResponse.json() as { organization: { id: string } };
+      const retryWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: retryOrgPayload.organization.id,
+        name: "Lease Retry Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const retryWorkerPayload = await retryWorkerResponse.json() as { agent: { id: string } };
+      const retryExhaustionParentId = crypto.randomUUID();
+      const retryTaskId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Retry fixture parent', '', 3, 'succeeded', 0)"
+        ).bind(retryExhaustionParentId, retryOrgPayload.organization.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'working' WHERE id = ?"
+        ).bind(retryWorkerPayload.agent.id),
+        env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, assigned_agent_id, parent_task_id, task_depth, attempts, max_attempts, lease_expires_at) VALUES (?, ?, 'Retry exhaustion task', '', 2, 'running', ?, ?, 1, 1, 3, '2000-01-01T00:00:00.000Z')"
+        ).bind(retryTaskId, retryOrgPayload.organization.id, retryWorkerPayload.agent.id, retryExhaustionParentId)
+      ]);
+
+      await runCron();
+      let retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "running",
+        attempts: 2,
+        assigned_agent_id: retryWorkerPayload.agent.id
+      });
+
+      await env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'running'"
+      ).bind(retryTaskId).run();
+      await Promise.all([runCron(), runCron()]);
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "running",
+        attempts: 3,
+        assigned_agent_id: retryWorkerPayload.agent.id
+      });
+
+      await env.DB.prepare(
+        "UPDATE tasks SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ? AND status = 'running'"
+      ).bind(retryTaskId).run();
+      await runCron();
+      retryState = await env.DB.prepare(
+        "SELECT status, attempts, lease_expires_at, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(retryTaskId).first<{ status: string; attempts: number; lease_expires_at: string | null; assigned_agent_id: string | null }>();
+      expect(retryState).toMatchObject({
+        status: "failed",
+        attempts: 3,
+        lease_expires_at: null
+      });
+      const retryEventCounts = await env.DB.prepare(
+        "SELECT SUM(CASE WHEN event_type = 'requeued' THEN 1 ELSE 0 END) AS requeued, SUM(CASE WHEN event_type = 'failed' THEN 1 ELSE 0 END) AS failed FROM task_events WHERE task_id = ?"
+      ).bind(retryTaskId).first<{ requeued: number; failed: number }>();
+      expect(retryEventCounts).toMatchObject({ requeued: 2, failed: 1 });
+      const retryWorkerState = await env.DB.prepare(
+        "SELECT status FROM agents WHERE id = ?"
+      ).bind(retryWorkerPayload.agent.id).first<{ status: string }>();
+      expect(retryWorkerState?.status).toBe("idle");
+
+      // Concurrent manual assignment must not let one agent own two active tasks.
+      const raceOrgResponse = await api("/api/organizations", "POST", { name: "Assignment Race Org" });
+      const raceOrgPayload = await raceOrgResponse.json() as { organization: { id: string } };
+      const raceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: raceOrgPayload.organization.id,
+        name: "Race Coordinator",
+        role: "coordinator",
+        provider: "test"
+      });
+      const raceAgentPayload = await raceAgentResponse.json() as { agent: { id: string } };
+      const raceTaskIds: string[] = [];
+      for (const title of ["Race task A", "Race task B"]) {
+        const response = await api("/api/tasks", "POST", {
+          organization_id: raceOrgPayload.organization.id,
+          title,
+          description: "Concurrent assignment regression",
+          priority: 2
+        });
+        const payload = await response.json() as { task: { id: string } };
+        raceTaskIds.push(payload.task.id);
+      }
+      const raceResults = await Promise.all(raceTaskIds.map(taskId =>
+        api("/api/tasks/" + taskId + "/assign", "POST", { agent_id: raceAgentPayload.agent.id })
+      ));
+      const raceStatuses = await Promise.all(raceResults.map(response => response.status));
+      expect(raceStatuses.filter(status => status === 200)).toHaveLength(1);
+      expect(raceStatuses.filter(status => status === 409)).toHaveLength(1);
+      const activeRaceTasks = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE assigned_agent_id = ? AND status = 'running'"
+      ).bind(raceAgentPayload.agent.id).first<{ total: number }>();
+      expect(activeRaceTasks?.total).toBe(1);
+      // Retire the fixture's remaining active coordinator task so the next
+      // Cron concurrency assertion observes only its dedicated test task.
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE tasks SET status = 'cancelled', lease_expires_at = NULL WHERE assigned_agent_id = ? AND status = 'running'"
+        ).bind(raceAgentPayload.agent.id),
+        env.DB.prepare(
+          "UPDATE agents SET status = 'idle' WHERE id = ?"
+        ).bind(raceAgentPayload.agent.id)
+      ]);
+
+      // Two simultaneous Cron invocations must not submit the same coordinator run twice.
+      const cronRaceOrgResponse = await api("/api/organizations", "POST", { name: "Cron Concurrency Org" });
+      const cronRaceOrgPayload = await cronRaceOrgResponse.json() as { organization: { id: string } };
+      const cronRaceAgentResponse = await api("/api/agents", "POST", {
+        organization_id: cronRaceOrgPayload.organization.id,
+        name: "Cron Race Coordinator",
+        role: "coordinator",
+        provider: "hermes"
+      });
+      const cronRaceAgentPayload = await cronRaceAgentResponse.json() as { agent: { id: string } };
+      const cronRaceTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: cronRaceOrgPayload.organization.id,
+        title: "Concurrent Cron task",
+        description: "Only one Hermes admission may be active",
+        priority: 1
+      });
+      const cronRaceTaskPayload = await cronRaceTaskResponse.json() as { task: { id: string } };
+      const cronRaceTaskId = cronRaceTaskPayload.task.id;
+      const cronRaceAssign = await api("/api/tasks/" + cronRaceTaskId + "/assign", "POST", {
+        agent_id: cronRaceAgentPayload.agent.id
+      });
+      expect(cronRaceAssign.status).toBe(200);
+
+      const cronRaceTask = await env.DB.prepare(
+        "SELECT attempts FROM tasks WHERE id = ?"
+      ).bind(cronRaceTaskId).first<{ attempts: number }>();
+      expect(cronRaceTask?.attempts).toBeGreaterThan(0);
+      const cronRaceRunId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO coordinator_runs (id, task_id, task_attempt, phase, request_key, status) VALUES (?, ?, ?, 'plan', ?, 'submitting')"
+      ).bind(cronRaceRunId, cronRaceTaskId, cronRaceTask?.attempts, "cron-race-idempotency-key").run();
+
+      let markAdmissionEntered!: () => void;
+      const admissionEntered = new Promise<void>(resolve => {
+        markAdmissionEntered = resolve;
+      });
+      let resolveAdmission!: (response: Response) => void;
+      const delayedAdmission = new Promise<Response>(resolve => {
+        resolveAdmission = resolve;
+      });
+      let concurrentAdmissionCount = 0;
+      const concurrencyFetch = globalThis.fetch;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/capabilities") {
+          return Response.json({
+            platform: "hermes-agent",
+            model: "test-hermes",
+            auth: { required: true },
+            features: { responses_api: true }
+          });
+        }
+        if (url.pathname === "/v1/toolsets") {
+          return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+        }
+        if (url.pathname === "/v1/runs" && init?.method === "POST") {
+          concurrentAdmissionCount += 1;
+          markAdmissionEntered();
+          return delayedAdmission;
+        }
+        return Response.json({ error: "unexpected_concurrency_test_request", path: url.pathname }, { status: 500 });
+      };
+
+      try {
+        const firstCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, firstCronContext);
+        await admissionEntered;
+
+        const secondCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, secondCronContext);
+        await waitOnExecutionContext(secondCronContext);
+
+        expect(concurrentAdmissionCount).toBe(1);
+        const activeRunLease = await env.DB.prepare(
+          "SELECT lease_owner, status FROM coordinator_runs WHERE id = ?"
+        ).bind(cronRaceRunId).first<{ lease_owner: string | null; status: string }>();
+        expect(activeRunLease?.lease_owner).toBeTruthy();
+        expect(activeRunLease?.status).toBe("submitting");
+
+        resolveAdmission(Response.json({ run_id: "run_cronrace01", status: "started" }, { status: 202 }));
+        await waitOnExecutionContext(firstCronContext);
+
+        const committedCronRun = await env.DB.prepare(
+          "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
+        ).bind(cronRaceRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
+        expect(committedCronRun).toMatchObject({
+          hermes_run_id: "run_cronrace01",
+          status: "running",
+          lease_owner: null
+        });
+        const cronRunCount = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM coordinator_runs WHERE task_id = ? AND task_attempt = ? AND phase = 'plan'"
+        ).bind(cronRaceTaskId, cronRaceTask?.attempts).first<{ total: number }>();
+        expect(cronRunCount?.total).toBe(1);
+        expect(concurrentAdmissionCount).toBe(1);
+      } finally {
+        globalThis.fetch = concurrencyFetch;
+      }
+
+      // A delayed admission response from a superseded lease owner must not commit.
+      await env.DB.prepare(
+        "UPDATE coordinator_runs SET status = 'submitting', hermes_run_id = NULL, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?"
+      ).bind(cronRaceRunId).run();
+
+      let markStaleAdmissionEntered!: () => void;
+      const staleAdmissionEntered = new Promise<void>(resolve => {
+        markStaleAdmissionEntered = resolve;
+      });
+      let resolveStaleAdmission!: (response: Response) => void;
+      const delayedStaleAdmission = new Promise<Response>(resolve => {
+        resolveStaleAdmission = resolve;
+      });
+      const staleFetchOriginal = globalThis.fetch;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v1/capabilities") {
+          return Response.json({
+            platform: "hermes-agent",
+            model: "test-hermes",
+            auth: { required: true },
+            features: { responses_api: true }
+          });
+        }
+        if (url.pathname === "/v1/toolsets") {
+          return Response.json([{ name: "memory", enabled: true }, { name: "terminal", enabled: false }]);
+        }
+        if (url.pathname === "/v1/runs" && init?.method === "POST") {
+          markStaleAdmissionEntered();
+          return delayedStaleAdmission;
+        }
+        return Response.json({ error: "unexpected_stale_owner_request", path: url.pathname }, { status: 500 });
+      };
+
+      try {
+        const staleCronContext = createExecutionContext();
+        await worker.scheduled({} as ScheduledController, env, staleCronContext);
+        await staleAdmissionEntered;
+
+        await env.DB.prepare(
+          "UPDATE coordinator_runs SET lease_owner = 'replacement-owner', lease_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds') WHERE id = ?"
+        ).bind(cronRaceRunId).run();
+
+        resolveStaleAdmission(Response.json({ run_id: "run_stale01", status: "started" }, { status: 202 }));
+        await waitOnExecutionContext(staleCronContext);
+
+        const staleRunAfterResponse = await env.DB.prepare(
+          "SELECT hermes_run_id, status, lease_owner FROM coordinator_runs WHERE id = ?"
+        ).bind(cronRaceRunId).first<{ hermes_run_id: string | null; status: string; lease_owner: string | null }>();
+        expect(staleRunAfterResponse).toMatchObject({
+          hermes_run_id: null,
+          status: "submitting",
+          lease_owner: "replacement-owner"
+        });
+      } finally {
+        globalThis.fetch = staleFetchOriginal;
+      }
+
+      // An administrator must be able to cancel a task before it is assigned.
+      const queuedCancelOrgResponse = await api("/api/organizations", "POST", { name: "Queued Cancellation Org" });
+      const queuedCancelOrgPayload = await queuedCancelOrgResponse.json() as { organization: { id: string } };
+      const queuedCancelTaskResponse = await api("/api/tasks", "POST", {
+        organization_id: queuedCancelOrgPayload.organization.id,
+        title: "Cancel before assignment",
+        description: "Queued task cancellation regression",
+        priority: 2
+      });
+      const queuedCancelTaskPayload = await queuedCancelTaskResponse.json() as { task: { id: string } };
+      const queuedCancelResult = await api("/api/tasks/" + queuedCancelTaskPayload.task.id + "/finish", "POST", { status: "cancelled" });
+      expect(queuedCancelResult.status).toBe(200);
+      const queuedCancelledTask = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(queuedCancelTaskPayload.task.id).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(queuedCancelledTask).toMatchObject({ status: "cancelled", assigned_agent_id: null });
+      const queuedCancelEvent = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM task_events WHERE task_id = ? AND event_type = 'cancelled'"
+      ).bind(queuedCancelTaskPayload.task.id).first<{ total: number }>();
+      expect(queuedCancelEvent?.total).toBe(1);
+
+      // Unserviceable queued roots must not occupy the dispatch window ahead of an executable child task.
+      const starvationOrgResponse = await api("/api/organizations", "POST", { name: "Queue Starvation Regression Org" });
+      const starvationOrgPayload = await starvationOrgResponse.json() as { organization: { id: string } };
+      const starvationOrgId = starvationOrgPayload.organization.id;
+      const starvationWorkerResponse = await api("/api/agents", "POST", {
+        organization_id: starvationOrgId,
+        name: "Only Worker",
+        role: "worker",
+        provider: "test"
+      });
+      const starvationWorkerPayload = await starvationWorkerResponse.json() as { agent: { id: string } };
+      const starvationParentId = crypto.randomUUID();
+      const starvationChildId = crypto.randomUUID();
+      const starvationSeeds: D1PreparedStatement[] = [];
+      for (let index = 0; index < 10; index += 1) {
+        starvationSeeds.push(env.DB.prepare(
+          "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, ?, '', 1, 'queued', 0)"
+        ).bind(crypto.randomUUID(), starvationOrgId, "Blocked root " + index));
+      }
+      starvationSeeds.push(env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, task_depth) VALUES (?, ?, 'Completed parent', '', 1, 'succeeded', 0)"
+      ).bind(starvationParentId, starvationOrgId));
+      starvationSeeds.push(env.DB.prepare(
+        "INSERT INTO tasks (id, organization_id, title, description, priority, status, parent_task_id, task_depth) VALUES (?, ?, 'Executable child', '', 1, 'queued', ?, 1)"
+      ).bind(starvationChildId, starvationOrgId, starvationParentId));
+      await env.DB.batch(starvationSeeds);
+
+      const starvationCronContext = createExecutionContext();
+      await worker.scheduled({} as ScheduledController, env, starvationCronContext);
+      await waitOnExecutionContext(starvationCronContext);
+      const dispatchedChild = await env.DB.prepare(
+        "SELECT status, assigned_agent_id FROM tasks WHERE id = ?"
+      ).bind(starvationChildId).first<{ status: string; assigned_agent_id: string | null }>();
+      expect(dispatchedChild).toMatchObject({
+        status: "running",
+        assigned_agent_id: starvationWorkerPayload.agent.id
+      });
+      const blockedRoots = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM tasks WHERE organization_id = ? AND status = 'queued' AND task_depth = 0"
+      ).bind(starvationOrgId).first<{ total: number }>();
+      expect(blockedRoots?.total).toBe(10);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }, 20000);
+
+  it("keeps root tasks queued while Hermes credentials are unavailable", async () => {
+    const organizationResponse = await api("/api/organizations", "POST", {
+      name: "Hermes Unavailable Regression Org"
+    });
+    expect(organizationResponse.status).toBe(201);
+    const organizationPayload = await organizationResponse.json() as { organization: { id: string } };
+    const organizationId = organizationPayload.organization.id;
+
+    const agentResponse = await api("/api/agents", "POST", {
+      organization_id: organizationId,
+      name: "Waiting Coordinator",
+      role: "coordinator",
+      provider: "hermes"
+    });
+    expect(agentResponse.status).toBe(201);
+    const agentPayload = await agentResponse.json() as { agent: { id: string } };
+
+    const taskResponse = await api("/api/tasks", "POST", {
+      organization_id: organizationId,
+      title: "Wait for Hermes",
+      description: "Must not consume an attempt without a ready coordinator",
+      priority: 1
+    });
+    expect(taskResponse.status).toBe(201);
+    const taskPayload = await taskResponse.json() as { task: { id: string } };
+
+    const noHermesEnv = {
+      ...env,
+      HERMES_API_URL: undefined,
+      HERMES_API_KEY: undefined
+    };
+    const context = createExecutionContext();
+    await worker.scheduled({} as ScheduledController, noHermesEnv, context);
+    await waitOnExecutionContext(context);
+
+    const task = await env.DB.prepare(
+      "SELECT status, attempts, assigned_agent_id FROM tasks WHERE id = ?"
+    ).bind(taskPayload.task.id).first<{ status: string; attempts: number; assigned_agent_id: string | null }>();
+    const agent = await env.DB.prepare(
+      "SELECT status FROM agents WHERE id = ?"
+    ).bind(agentPayload.agent.id).first<{ status: string }>();
+    expect(task).toMatchObject({ status: "queued", attempts: 0, assigned_agent_id: null });
+    expect(agent?.status).toBe("idle");
+  });
+});
