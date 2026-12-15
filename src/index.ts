@@ -414,6 +414,8 @@ async function checkHermesSafety(env: Env): Promise<Response> {
 }
 
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+  // Exness exposes only a read-only, sanitized connection check. It does not
+  // grant access to the Paperclip administration API.
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
