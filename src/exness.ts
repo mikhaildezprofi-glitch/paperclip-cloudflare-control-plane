@@ -123,7 +123,7 @@ async function fetchSignedJson(host: string, path: string, apiKey: string, signi
   const response = await fetch(host + path, {
     method: "GET",
     headers: await signedGetHeaders(apiKey, signingKey, path),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(15000)
   });
   const body: unknown = await response.json().catch(() => null);
