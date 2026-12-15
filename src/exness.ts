@@ -249,11 +249,8 @@ export async function handleExnessReadOnlyStatus(env: ExnessEnv): Promise<Respon
     account_mode: demoStatus,
     demo_verified: isDemo && accountIdMatches,
     account: {
-      account_id: typeof account.account_id === "string" ? account.account_id : null,
       account_type: typeof account.account_type === "string" ? account.account_type : null,
-      account_name: typeof account.account_name === "string" ? account.account_name : null,
       is_demo: typeof account.is_demo === "boolean" ? account.is_demo : null,
-      create_date: typeof account.create_date === "string" ? account.create_date : null,
       currency: typeof settings.currency === "string" ? settings.currency : null,
       leverage: typeof settings.leverage === "string" ? settings.leverage : null,
       trade_mode: typeof settings.trade_mode === "string" ? settings.trade_mode : null,

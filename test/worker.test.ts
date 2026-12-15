@@ -210,9 +210,10 @@ describe("Worker routes", () => {
     }
   });
 
-  it("requires administrator authentication for Exness read-only status", async () => {
+  it("allows the isolated Exness read-only status route without the Paperclip admin token", async () => {
     const response = await worker.fetch(new Request("https://example.test/api/exness/status"), env);
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ connected: false, error: "exness_secrets_missing" });
   });
 
   it("does not call Exness when read-only credentials are missing", async () => {
