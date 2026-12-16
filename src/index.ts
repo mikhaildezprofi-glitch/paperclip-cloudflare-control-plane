@@ -601,11 +601,13 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
             result.status === "PENDING" ? "PENDING" : result.status === "CONFIRMED" ? "CONFIRMED" :
             result.status === "FAILED" ? "FAILED" : result.status === "UNKNOWN" ? "UNKNOWN" : "REJECTED";
           await env.DB.prepare(
-            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, entry_price = ?, stop_loss_price = ?, take_profit_price = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
           ).bind(
             result.operationId ?? null, dbStatus, result.errorCode ?? null,
             result.errorMessage ?? (result.status === "CONFIRMED" || result.status === "PENDING" ? null : result.status),
-            JSON.stringify(result), orderRowId
+            JSON.stringify(result), result.entryPrice ?? Number(storedIdea.entryPrice),
+            result.stopLossPrice ?? Number(storedIdea.stopLossPrice),
+            result.takeProfitPrice ?? Number(storedIdea.takeProfitPrice), orderRowId
           ).run();
           demoOrder = { ...result, database_status: dbStatus };
         } else {
