@@ -422,11 +422,16 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     const accountState = snapshot.account_state && typeof snapshot.account_state === "object" ? snapshot.account_state as JsonObject : {};
     const positionsValid = Array.isArray(snapshot.positions);
     const positions = positionsValid ? snapshot.positions as JsonObject[] : [];
-    const dealRows = Array.isArray(deals.deals) ? deals.deals as JsonObject[] : [];
-    const dailyPnlCurrencyInvalid = dealRows.some(deal => {
+    const dealsItemsValid = Array.isArray(deals.items);
+    const dealRows = dealsItemsValid ? deals.items as JsonObject[] : [];
+    const dailyPnlCurrencyInvalid = dealRows.some(item => {
+      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
       const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
       return typeof profit.currency === "string" && profit.currency !== "USD";
     });
+    const dailyDealsSchemaInvalid = !dealsItemsValid || dealRows.some(item =>
+      !item.deal || typeof item.deal !== "object" || typeof (item.deal as JsonObject).type !== "string"
+    );
     const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
       ? conditions.commission_settings as JsonObject : {};
     const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
@@ -435,7 +440,8 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     const balanceUsd = Number(accountState.balance);
     const equityUsd = Number(accountState.equity);
     const openPositions = positions.filter(position => position.state === "open").length;
-    const dailyNetPnlUsd = dealRows.reduce((sum, deal) => {
+    const dailyNetPnlUsd = dealRows.reduce((sum, item) => {
+      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
       if (deal.type === "balance") return sum;
       const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
       return sum + (Number(profit.amount ?? 0) || 0) + (Number(deal.commission ?? 0) || 0);
