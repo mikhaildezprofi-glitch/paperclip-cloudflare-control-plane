@@ -520,13 +520,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
     const approved = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals WHERE consensus = 1").first<{ total: number }>();
     const latest = await env.DB.prepare("SELECT created_at, candle_time, side, confidence, status FROM xau_ai_signals ORDER BY created_at DESC LIMIT 1").first<{ created_at: string; candle_time: string; side: string; confidence: number; status: string }>();
+    const lastCycle = await env.CACHE.get("xau:paper:last-cycle");
     return json({
       mode: "PAPER_ONLY",
       scheduler: "every_5_minutes",
       order_execution_enabled: false,
       signals_total: total?.total ?? 0,
       consensus_signals: approved?.total ?? 0,
-      latest_signal: latest ?? null
+      latest_signal: latest ?? null,
+      last_cycle: lastCycle ? JSON.parse(lastCycle) : null
     });
   }
 
@@ -1011,7 +1013,23 @@ export default {
       // Generate one dual-model XAUUSD paper signal every five minutes.
       // This never submits broker orders.
       if (new Date().getUTCMinutes() % 5 === 0) {
-        try { await handleXauAnalysis(env); } catch { /* next scheduled cycle retries */ }
+        try {
+          const response = await handleXauAnalysis(env);
+          const result = await response.clone().json().catch(() => ({})) as Record<string, unknown>;
+          await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
+            checked_at: new Date().toISOString(),
+            http_status: response.status,
+            reason: typeof result.error === "string" ? result.error : null,
+            signal_id: typeof result.signal_id === "string" ? result.signal_id : null,
+            signal_status: typeof result.status === "string" ? result.status : null
+          }), { expirationTtl: 86400 });
+        } catch (error) {
+          await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
+            checked_at: new Date().toISOString(),
+            http_status: 500,
+            reason: error instanceof Error ? error.message.slice(0, 120) : "unknown_error"
+          }), { expirationTtl: 86400 });
+        }
       }
 
       // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
