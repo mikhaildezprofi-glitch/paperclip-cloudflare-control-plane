@@ -28,6 +28,14 @@ describe("XAUUSD DEMO execution kill switches", () => {
     expect(result.status).toBe("BLOCKED_STALE_TICK");
   });
 
+  it("rejects the daily loss limit before attempting any Exness request", async () => {
+    const result = await submitDemoXauPosition(
+      { XAU_DEMO_TRADING_ENABLED: "true" },
+      { ...input, dailyNetPnlUsd: -150 }
+    );
+    expect(result.status).toBe("BLOCKED_DAILY_LOSS");
+  });
+
   it("rejects an excessive spread before attempting any Exness request", async () => {
     const result = await submitDemoXauPosition(
       { XAU_DEMO_TRADING_ENABLED: "true" },
