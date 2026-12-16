@@ -27,8 +27,8 @@ export interface RiskAssessment {
   stopDistancePrice: number;
 }
 
-const MAX_RISK_PER_TRADE = 0.005;
-const MAX_DAILY_LOSS = 0.015;
+const MAX_RISK_PER_TRADE = 0.01;
+const MAX_DAILY_LOSS = 0.03;
 const MAX_OPEN_POSITIONS = 1;
 
 function finitePositive(value: number): boolean {
@@ -103,7 +103,7 @@ export function assessXauUsdRisk(input: RiskAssessmentInput): RiskAssessment {
   }
 
   const estimatedLossUsd = Number((lossPerLotUsd * volumeLots).toFixed(2));
-  if (estimatedLossUsd > riskBudgetUsd + 0.01) {
+  if (lossPerLotUsd * volumeLots > riskBudgetUsd + 1e-8) {
     return reject("calculated_loss_exceeds_risk_budget", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
   }
 
