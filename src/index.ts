@@ -503,9 +503,9 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       else if (!Number.isFinite(commissionAmount) || commissionAmount < 0) blockers.push("commission_amount_invalid");
       else if (commissionAmount > 0 && (commissionType === "per_lot_per_side" || commissionType === "per_lot_per_trade")) commissionPerLotUsd = commissionAmount * 2;
       else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
-      else if (commissionAmount > 0 && commissionType !== "undefined") blockers.push("commission_type_unsupported");
+      else if (commissionAmount > 0 && commissionType === "undefined") blockers.push("commission_type_unsupported");
       riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, blockers };
-      if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || preflight.ready_for_demo_order !== false && preflight.ready_for_demo_order !== true || !preflight.live_tick_verified) {
+      if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || typeof preflight.ready_for_demo_order !== "boolean" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
         const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
         riskAssessment = { allowed: false, reason: blockers.join(",") || "demo_preflight_invalid", riskBudgetUsd: budget, dailyLossLimitUsd: dailyLimit, estimatedLossUsd: null, volumeLots: null, stopDistancePrice: Math.abs(entryPrice - stopLossPrice) };
