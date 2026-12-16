@@ -368,6 +368,85 @@ export async function handleExnessMarketCandles(env: ExnessEnv, requestUrl: URL)
 }
 
 
+interface XauLiveTick {
+  bid: number;
+  ask: number;
+  timestamp: string;
+  ageMs: number;
+}
+
+async function readLatestXauTick(
+  accessPoint: string,
+  accountId: string,
+  apiKey: string,
+  signingKey: CryptoKey
+): Promise<XauLiveTick> {
+  const path = "/v1/server-events/accounts/" + accountId + "/ws/ticks";
+  const socketUrl = new URL(path, accessPoint);
+  socketUrl.protocol = "wss:";
+  const headers = await signedGetHeaders(apiKey, signingKey, path);
+  headers.set("Upgrade", "websocket");
+  const handshake = await fetch(socketUrl.toString(), {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(10000)
+  });
+  const socket = handshake.webSocket;
+  if (!socket) throw new Error("tick_websocket_handshake_failed_" + handshake.status);
+  socket.accept();
+  socket.binaryType = "arraybuffer";
+
+  return await new Promise<XauLiveTick>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      try { socket.close(1000, "tick timeout"); } catch {}
+      reject(new Error("live_tick_timeout"));
+    }, 7000);
+    const finishError = (message: string) => {
+      clearTimeout(timeout);
+      try { socket.close(1000, "tick stream ended"); } catch {}
+      reject(new Error(message));
+    };
+    socket.addEventListener("message", event => {
+      try {
+        const raw = typeof event.data === "string"
+          ? event.data
+          : new TextDecoder().decode(event.data as ArrayBuffer);
+        const message = JSON.parse(raw) as Record<string, unknown>;
+        if (typeof message.error_message === "string") {
+          finishError("tick_stream_" + message.error_message.slice(0, 80));
+          return;
+        }
+        if (message.instrument !== "XAUUSD") return;
+        const bid = Number(message.bid);
+        const ask = Number(message.ask);
+        const timestamp = String(message.timestamp ?? "");
+        const tickTime = Date.parse(timestamp);
+        const ageMs = Date.now() - tickTime;
+        if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid ||
+            !Number.isFinite(tickTime) || ageMs < -1000 || ageMs > 5000) return;
+        clearTimeout(timeout);
+        try { socket.close(1000, "tick received"); } catch {}
+        resolve({ bid, ask, timestamp, ageMs: Math.max(0, ageMs) });
+      } catch {
+        // Ignore subscription acknowledgements and non-JSON frames.
+      }
+    });
+    socket.addEventListener("error", () => finishError("tick_stream_error"));
+    socket.addEventListener("close", () => {
+      clearTimeout(timeout);
+      reject(new Error("tick_stream_closed_before_quote"));
+    });
+    socket.send(JSON.stringify({
+      id: "paperclip-xauusd-preflight",
+      subscribe: {
+        event: "ticks",
+        instruments: ["XAUUSD"],
+        "send-last-ticks-on-subscribe": true
+      }
+    }));
+  });
+}
+
 export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Response> {
   const apiKey = env.EXNESS_API_KEY?.trim();
   const privateKeyText = env.EXNESS_SECRET_KEY;
