@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleExnessReadOnlyStatus } from "../src/exness";
+import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "../src/exness";
 
 const originalFetch = globalThis.fetch;
 
