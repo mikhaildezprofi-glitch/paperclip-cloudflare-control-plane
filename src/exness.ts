@@ -376,6 +376,9 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
   if (!apiKey || !privateKeyText || !accountId || !gatewayText) {
     return Response.json({ ready_for_demo_order: false, blockers: ["exness_secrets_missing"] }, { status: 503 });
   }
+  if (!/^[1-9][0-9]{0,19}$/.test(accountId) || BigInt(accountId) > 18446744073709551615n) {
+    return Response.json({ ready_for_demo_order: false, blockers: ["invalid_account_id_format"] }, { status: 503 });
+  }
 
   let gateway: string;
   let signingKey: CryptoKey;
