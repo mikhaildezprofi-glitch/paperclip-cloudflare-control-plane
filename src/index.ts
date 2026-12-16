@@ -1,4 +1,6 @@
 import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
+import { analyzeXauUsdWithAi } from "./trader/ai";
+import type { Candle } from "./trader/analysis";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -23,6 +25,8 @@ export interface Env {
   EXNESS_SECRET_KEY?: string;
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
+  GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -413,12 +417,91 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
+async function handleXauAnalysis(env: Env): Promise<Response> {
+
+    const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
+    if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
+    const market = await marketResponse.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
+    if (!Array.isArray(market.candles) || market.candles.length < 60) {
+      return json({ error: "insufficient_market_data", candle_count: Array.isArray(market.candles) ? market.candles.length : 0 }, 409);
+    }
+    const normalized: Candle[] = [];
+    for (const raw of market.candles) {
+      if (!raw || typeof raw !== "object") continue;
+      const c = raw as Record<string, unknown>;
+      const bid = c.bid && typeof c.bid === "object" ? c.bid as Record<string, unknown> : null;
+      const ask = c.ask && typeof c.ask === "object" ? c.ask as Record<string, unknown> : null;
+      const source = bid && ask
+        ? {
+            open: (Number(bid.open) + Number(ask.open)) / 2,
+            high: (Number(bid.high) + Number(ask.high)) / 2,
+            low: (Number(bid.low) + Number(ask.low)) / 2,
+            close: (Number(bid.close) + Number(ask.close)) / 2
+          }
+        : c;
+      const candle: Candle = {
+        time: String(c.time ?? ""),
+        open: Number(source.open),
+        high: Number(source.high),
+        low: Number(source.low),
+        close: Number(source.close)
+      };
+      if (Number.isFinite(Date.parse(candle.time)) &&
+          [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
+    }
+    if (normalized.length < 60) return json({ error: "candle_schema_unrecognized" }, 502);
+    const latestTime = Date.parse(normalized[normalized.length - 1].time);
+    if (!Number.isFinite(latestTime) || Date.now() - latestTime > 10 * 60 * 1000 || latestTime > Date.now() + 60_000) {
+      return json({ error: "market_data_stale", latest_candle_time: normalized[normalized.length - 1].time }, 409);
+    }
+    const candleTime = normalized[normalized.length - 1].time;
+    const existing = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+    if (existing) return json({ signal_id: existing.id, already_processed: true, status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
+    const analysis = await analyzeXauUsdWithAi(env, normalized);
+    const id = makeId();
+    const idea = analysis.idea;
+    const status = analysis.consensus ? "PAPER_PENDING" : "REJECTED";
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(
+      id, normalized[normalized.length - 1].time, idea.side, idea.confidence,
+      idea.entryPrice, idea.stopLossPrice, idea.takeProfitPrice,
+      JSON.stringify({ ...idea, technical: analysis.technical, models: analysis.models }),
+      JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
+    ).run();
+    return json({
+      signal_id: id,
+      mode: "PAPER_ONLY",
+      order_execution_enabled: false,
+      consensus: analysis.consensus,
+      signal: idea,
+      independent_review: analysis.review,
+      technical: analysis.technical,
+      models: analysis.models,
+      status
+    }, 201);
+}
+
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   // Exness exposes only a read-only, sanitized connection check. It does not
   // grant access to the Paperclip administration API.
   if (url.pathname === "/api/exness/status") {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
     return handleExnessReadOnlyStatus(env);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/status") {
+    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
+    const approved = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals WHERE consensus = 1").first<{ total: number }>();
+    const latest = await env.DB.prepare("SELECT created_at, candle_time, side, confidence, status FROM xau_ai_signals ORDER BY created_at DESC LIMIT 1").first<{ created_at: string; candle_time: string; side: string; confidence: number; status: string }>();
+    return json({
+      mode: "PAPER_ONLY",
+      scheduler: "every_5_minutes",
+      order_execution_enabled: false,
+      signals_total: total?.total ?? 0,
+      consensus_signals: approved?.total ?? 0,
+      latest_signal: latest ?? null
+    });
   }
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
@@ -428,6 +511,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
   if (url.pathname === "/api/trader/market-data") {
     return json({ error: "method_not_allowed" }, 405);
+  }
+
+
+  if (request.method === "POST" && url.pathname === "/api/trader/analyze") {
+    return handleXauAnalysis(env);
   }
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
@@ -892,6 +980,12 @@ export default {
       } catch {
         // A failed coordinator tick must not prevent queue recovery and dispatch.
         // Its run lease expires and can be reclaimed by a later Cron invocation.
+      }
+
+      // Generate one dual-model XAUUSD paper signal every five minutes.
+      // This never submits broker orders.
+      if (new Date().getUTCMinutes() % 5 === 0) {
+        try { await handleXauAnalysis(env); } catch { /* next scheduled cycle retries */ }
       }
 
       // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
