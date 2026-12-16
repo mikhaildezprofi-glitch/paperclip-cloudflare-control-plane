@@ -1153,7 +1153,8 @@ export default {
     if (new Date().getUTCMinutes() % 5 === 0) {
       ctx.waitUntil((async () => {
         try {
-          const response = await handleXauAnalysis(env);
+          await reconcilePendingDemoOrders(env);
+          const response = await handleXauAnalysis(env, true);
           const result = await response.clone().json().catch(() => ({})) as Record<string, unknown>;
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
             checked_at: new Date().toISOString(),
