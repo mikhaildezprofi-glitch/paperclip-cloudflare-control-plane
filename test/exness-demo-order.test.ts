@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { submitDemoXauPosition } from "../src/exness";
 
+const cache = { get: async () => null, put: async () => undefined } as unknown as KVNamespace;
+
 const input = {
   signalId: "signal-123456",
   side: "BUY" as const,
@@ -16,13 +18,13 @@ const input = {
 
 describe("XAUUSD DEMO execution kill switches", () => {
   it("never submits when the DEMO execution flag is absent", async () => {
-    const result = await submitDemoXauPosition({}, input);
+    const result = await submitDemoXauPosition({ CACHE: cache }, input);
     expect(result.status).toBe("DISABLED");
   });
 
   it("rejects a stale quote before attempting any Exness request", async () => {
     const result = await submitDemoXauPosition(
-      { XAU_DEMO_TRADING_ENABLED: "true" },
+      { CACHE: cache, XAU_DEMO_TRADING_ENABLED: "true" },
       { ...input, liveTickTimestamp: new Date(Date.now() - 10_000).toISOString() }
     );
     expect(result.status).toBe("BLOCKED_STALE_TICK");
