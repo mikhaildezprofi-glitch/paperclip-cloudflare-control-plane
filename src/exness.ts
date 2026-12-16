@@ -246,6 +246,10 @@ export interface DemoXauOrderResult {
   idempotencyKey: string;
   errorCode?: number;
   errorMessage?: string;
+  entryPrice?: number;
+  stopLossPrice?: number;
+  takeProfitPrice?: number;
+  liveTickTimestamp?: string;
 }
 
 export async function getExnessOperationStatus(env: ExnessEnv, operationId: string): Promise<JsonObject> {
@@ -304,18 +308,40 @@ export async function submitDemoXauPosition(
         Math.abs(Math.round(input.volumeLots / step) * step - input.volumeLots) > 1e-8) {
       return { status: "BLOCKED_INSTRUMENT", idempotencyKey };
     }
+    const latestTick = await readLatestXauTick(connection.accessPoint, connection.accountId, connection.apiKey, connection.signingKey);
+    const latestTickAge = Date.now() - Date.parse(latestTick.timestamp);
+    const originalEntry = input.side === "BUY" ? input.liveAsk : input.liveBid;
+    const latestEntry = input.side === "BUY" ? latestTick.ask : latestTick.bid;
+    const quoteDrift = Math.abs(latestEntry - originalEntry);
+    if (latestTickAge < -1000 || latestTickAge > 3000 ||
+        latestTick.ask - latestTick.bid > 0.3 || quoteDrift > 0.1) {
+      return { status: "BLOCKED_STALE_TICK", idempotencyKey };
+    }
+
+    const stopDistance = input.side === "BUY"
+      ? originalEntry - input.stopLossPrice
+      : input.stopLossPrice - originalEntry;
+    const targetDistance = input.side === "BUY"
+      ? input.takeProfitPrice - originalEntry
+      : originalEntry - input.takeProfitPrice;
     const factor = 10 ** digits;
-    const stop = Number((Math.round(input.stopLossPrice * factor) / factor).toFixed(digits));
-    const target = Number((Math.round(input.takeProfitPrice * factor) / factor).toFixed(digits));
+    const stop = Number((Math.round((input.side === "BUY" ? latestEntry - stopDistance : latestEntry + stopDistance) * factor) / factor).toFixed(digits));
+    const target = Number((Math.round((input.side === "BUY" ? latestEntry + targetDistance : latestEntry - targetDistance) * factor) / factor).toFixed(digits));
     const levelsValid = input.side === "BUY"
-      ? stop < input.liveAsk && target > input.liveAsk
-      : stop > input.liveBid && target < input.liveBid;
-    if (!levelsValid || Math.abs(stop - input.stopLossPrice) > 1e-8 || Math.abs(target - input.takeProfitPrice) > 1e-8) {
+      ? stop < latestTick.ask && target > latestTick.ask
+      : stop > latestTick.bid && target < latestTick.bid;
+    if (!Number.isFinite(stopDistance) || stopDistance <= 0 || !Number.isFinite(targetDistance) || targetDistance <= 0 || !levelsValid) {
       return { status: "BLOCKED_PRICE", idempotencyKey };
     }
 
     const path = "/v1/trading/accounts/" + connection.accountId + "/positions";
     const volumeDecimals = Math.max(0, (String(step).split(".")[1] ?? "").length);
+    const orderMeta = {
+      entryPrice: latestEntry,
+      stopLossPrice: stop,
+      takeProfitPrice: target,
+      liveTickTimestamp: latestTick.timestamp
+    };
     const body: JsonObject = {
       instrument: "XAUUSD",
       side: input.side === "BUY" ? "buy" : "sell",
@@ -338,13 +364,13 @@ export async function submitDemoXauPosition(
         connection.signingKey
       );
       const status = String(operation.status).toLowerCase();
-      if (status === "confirmed") return { status: "CONFIRMED", operationId, idempotencyKey };
-      if (status === "rejected") return { status: "REJECTED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
-      if (status === "failed") return { status: "FAILED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
+      if (status === "confirmed") return { status: "CONFIRMED", operationId, idempotencyKey, ...orderMeta };
+      if (status === "rejected") return { status: "REJECTED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? ""), ...orderMeta };
+      if (status === "failed") return { status: "FAILED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? ""), ...orderMeta };
     } catch {
       // ACK is durable; keep the operation pending and reconcile on the next cron.
     }
-    return { status: "PENDING", operationId, idempotencyKey };
+    return { status: "PENDING", operationId, idempotencyKey, ...orderMeta };
   } catch (error) {
     if (error instanceof ExnessHttpError) {
       if (error.code === 1002 || error.status === 403) return { status: "BLOCKED_PERMISSION", idempotencyKey, errorCode: error.code, errorMessage: error.errorMessage };
