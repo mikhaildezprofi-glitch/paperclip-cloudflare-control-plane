@@ -1,0 +1,38 @@
+name: Deploy test Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "migrations/**"
+      - "public/**"
+      - "wrangler.test.jsonc"
+      - "package.json"
+      - "pnpm-lock.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-test:
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Activate pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.24.0 --activate
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate test-only deployment target
+        run: node scripts/predeploy-check.mjs wrangler.test.jsonc
+      - name: Apply D1 migrations and deploy test Worker
+        run: pnpm run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
