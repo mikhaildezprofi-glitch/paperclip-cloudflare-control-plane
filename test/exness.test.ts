@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleExnessReadOnlyStatus } from "../src/exness";
+import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "../src/exness";
 
 const originalFetch = globalThis.fetch;
 
@@ -130,5 +130,50 @@ describe("Exness read-only account discovery", () => {
       error: "unrecognized_exness_access_point"
     });
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("Exness XAUUSD market data", () => {
+  it("reads the available instrument list and signed candle history without trading", async () => {
+    const key = await makeSigningKey();
+    const env = makeEnv(key.pem);
+    const paths: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = new URL(url).pathname + new URL(url).search;
+      paths.push(path);
+      if (path.includes("/v1/trading/access-point")) {
+        return Response.json({ account_id: "123456789", access_point: "https://trading.exness.com" });
+      }
+      if (path.endsWith("/instruments")) return Response.json({ instruments: ["EURUSD", "XAUUSD"] });
+      if (path.includes("/candles?")) {
+        return Response.json({ candles: [
+          { time: "2026-12-16T15:00:00Z", bid: { open: 4000, high: 4001, low: 3999, close: 4000.5 }, ask: { open: 4000.2, high: 4001.2, low: 3999.2, close: 4000.7 } }
+        ] });
+      }
+      throw new Error("unexpected_exness_request");
+    }) as typeof fetch;
+
+    const response = await handleExnessMarketCandles(env, new URL("https://worker.test/api/trader/market-data?timeframe=M5&count=100"));
+    const body = await response.json() as { read_only: boolean; instrument: string; quote_status: string; count: number };
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ read_only: true, instrument: "XAUUSD", quote_status: "historical_candles", count: 1 });
+    expect(paths.some(path => path.includes("/instruments"))).toBe(true);
+    expect(paths.some(path => path.includes("/candles?") && path.includes("instrument=XAUUSD") && path.includes("timeframe=M5"))).toBe(true);
+    expect(paths.some(path => /orders|positions/.test(path))).toBe(false);
+  });
+
+  it("rejects unsupported timeframes before making any Exness request", async () => {
+    const key = await makeSigningKey();
+    const env = makeEnv(key.pem);
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const response = await handleExnessMarketCandles(env, new URL("https://worker.test/api/trader/market-data?timeframe=M2"));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "unsupported_timeframe" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

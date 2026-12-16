@@ -1,4 +1,4 @@
-import { handleExnessReadOnlyStatus } from "./exness";
+import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -422,6 +422,13 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+
+  if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
+    return handleExnessMarketCandles(env, url);
+  }
+  if (url.pathname === "/api/trader/market-data") {
+    return json({ error: "method_not_allowed" }, 405);
+  }
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
     return checkHermesSafety(env);
