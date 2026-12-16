@@ -136,9 +136,10 @@ async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
       }
       // A 429 without explicit retry guidance is not blindly retried.
       if (retryDelayMs === null || attempt === 2) break;
+      const boundedRetryDelayMs = Math.max(250, Math.min(60_000, retryDelayMs));
       await response.body?.cancel();
       response = null;
-      await new Promise(resolve => setTimeout(resolve, Math.max(250, Math.min(60_000, retryDelayMs))));
+      await new Promise(resolve => setTimeout(resolve, boundedRetryDelayMs));
       continue;
     }
 
