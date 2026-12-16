@@ -1,4 +1,4 @@
-import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
+import { handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import {
@@ -485,6 +485,27 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   // Exness exposes only a read-only, sanitized connection check. It does not
   // grant access to the Paperclip administration API.
+  if (request.method === "GET" && url.pathname === "/api/trader/demo-readiness") {
+    const cached = await env.CACHE.get("xau:demo-readiness");
+    if (cached) return json(JSON.parse(cached));
+    const response = await handleExnessDemoReadiness(env);
+    const data = await response.json() as Record<string, unknown>;
+    const safe = {
+      ready_for_demo_order: data.ready_for_demo_order === true,
+      account_mode: data.account_mode ?? null,
+      currency: data.currency ?? null,
+      open_positions: data.open_positions ?? null,
+      instrument: data.instrument && typeof data.instrument === "object"
+        ? { name: (data.instrument as Record<string, unknown>).name, trade_mode: (data.instrument as Record<string, unknown>).trade_mode }
+        : null,
+      trading_full_permission_verified: data.trading_full_permission_verified === true,
+      live_tick_verified: data.live_tick_verified === true,
+      blockers: Array.isArray(data.blockers) ? data.blockers : ["preflight_failed"]
+    };
+    await env.CACHE.put("xau:demo-readiness", JSON.stringify(safe), { expirationTtl: 30 });
+    return json(safe, response.status);
+  }
+
   if (url.pathname === "/api/exness/status") {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
     return handleExnessReadOnlyStatus(env);
