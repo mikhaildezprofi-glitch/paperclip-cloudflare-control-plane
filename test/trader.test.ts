@@ -6,10 +6,7 @@ describe("XAUUSD technical snapshot", () => {
   it("calculates trend and momentum from a valid candle series", () => {
     const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
       time: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
-      open: 2000 + i,
-      high: 2001 + i,
-      low: 1999 + i,
-      close: 2000.5 + i
+      open: 2000 + i, high: 2001 + i, low: 1999 + i, close: 2000.5 + i
     }));
     const snapshot = buildTechnicalSnapshot(candles);
     expect(snapshot.candleCount).toBe(80);
@@ -21,82 +18,57 @@ describe("XAUUSD technical snapshot", () => {
   });
 
   it("does not manufacture indicators from insufficient history", () => {
-    const snapshot = buildTechnicalSnapshot([{
-      time: "2026-12-16T10:00:00Z", open: 2000, high: 2001, low: 1999, close: 2000.5
-    }]);
+    const snapshot = buildTechnicalSnapshot([{ time: "2026-12-16T10:00:00Z", open: 2000, high: 2001, low: 1999, close: 2000.5 }]);
     expect(snapshot.ema20).toBeNull();
     expect(snapshot.rsi14).toBeNull();
     expect(snapshot.trend).toBe("insufficient_data");
   });
 });
 
-describe("XAUUSD deterministic risk manager", () => {
+describe("XAUUSD risk manager for USD DEMO balance", () => {
   const instrument = { volumeMin: 0.01, volumeMax: 200, volumeStep: 0.01, contractSize: 100 };
+  const base = {
+    balanceUsd: 5000, dailyNetPnlUsd: 0, openPositions: 0, side: "BUY" as const,
+    entryPrice: 4000, stopLossPrice: 3999.5, spreadPrice: 0, maxSpreadPrice: 0.3,
+    slippagePrice: 0, commissionPerLotUsd: 0, instrument, preferredVolumeLots: 0.01
+  };
 
-  it("caps risk to 1% ($0.50 on $50) and respects the preferred 0.01 lot size", () => {
-    const result = assessXauUsdRisk({
-      balanceUsd: 50,
-      dailyNetPnlUsd: 0,
-      openPositions: 0,
-      entryPrice: 4000,
-      stopLossPrice: 3999.5,
-      spreadPrice: 0.1,
-      maxSpreadPrice: 0.3,
-      instrument,
-      preferredVolumeLots: 0.01
-    });
+  it("uses $5,000 USD and calculates $50 per trade / $150 daily limit", () => {
+    const result = assessXauUsdRisk(base);
     expect(result.allowed).toBe(true);
-    expect(result.riskBudgetUsd).toBe(0.5);
-    expect(result.dailyLossLimitUsd).toBe(1.5);
+    expect(result.riskBudgetUsd).toBe(50);
+    expect(result.dailyLossLimitUsd).toBe(150);
     expect(result.volumeLots).toBe(0.01);
     expect(result.estimatedLossUsd).toBe(0.5);
   });
 
-  it("rejects a minimum lot when market-based stop risk exceeds the $0.50 budget", () => {
-    const result = assessXauUsdRisk({
-      balanceUsd: 50,
-      dailyNetPnlUsd: 0,
-      openPositions: 0,
-      entryPrice: 4000,
-      stopLossPrice: 3999.49,
-      spreadPrice: 0.1,
-      maxSpreadPrice: 0.3,
-      instrument,
-      preferredVolumeLots: 0.01
-    });
+  it("rejects a minimum lot when market-based stop risk exceeds the $50 budget", () => {
+    const result = assessXauUsdRisk({ ...base, stopLossPrice: 3949.99 });
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe("minimum_volume_exceeds_risk_budget");
   });
 
-  it("blocks entries at the 3% ($1.50 on $50) daily loss limit", () => {
-    const result = assessXauUsdRisk({
-      balanceUsd: 50,
-      dailyNetPnlUsd: -1.5,
-      openPositions: 0,
-      entryPrice: 4000,
-      stopLossPrice: 3999.5,
-      spreadPrice: 0.1,
-      maxSpreadPrice: 0.3,
-      instrument,
-      preferredVolumeLots: 0.01
-    });
+  it("blocks entries at the $150 daily loss limit", () => {
+    const result = assessXauUsdRisk({ ...base, dailyNetPnlUsd: -150 });
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe("daily_loss_limit_reached");
   });
 
-  it("fails closed when the stop loss is missing or the spread is too wide", () => {
-    const base = {
-      balanceUsd: 50,
-      dailyNetPnlUsd: 0,
-      openPositions: 0,
-      entryPrice: 4000,
-      stopLossPrice: 0,
-      spreadPrice: 0.5,
-      maxSpreadPrice: 0.3,
-      instrument,
-      preferredVolumeLots: 0.01
-    };
-    expect(assessXauUsdRisk(base).reason).toBe("invalid_or_missing_stop_loss");
-    expect(assessXauUsdRisk({ ...base, stopLossPrice: 3999.8 }).reason).toBe("spread_limit_exceeded_or_invalid");
+  it("rejects a stop placed on the wrong side for the trade direction", () => {
+    const result = assessXauUsdRisk({ ...base, stopLossPrice: 4000.5 });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("stop_loss_on_wrong_side");
+  });
+
+  it("includes spread, slippage and commission in the risk estimate", () => {
+    const result = assessXauUsdRisk({ ...base, spreadPrice: 0.1, slippagePrice: 0.05, commissionPerLotUsd: 0.1 });
+    expect(result.allowed).toBe(true);
+    expect(result.estimatedLossUsd).toBe(0.75);
+  });
+
+  it("fails closed on missing stop, excessive spread or invalid costs", () => {
+    expect(assessXauUsdRisk({ ...base, stopLossPrice: 0 }).reason).toBe("invalid_or_missing_stop_loss");
+    expect(assessXauUsdRisk({ ...base, spreadPrice: 0.5 }).reason).toBe("spread_limit_exceeded_or_invalid");
+    expect(assessXauUsdRisk({ ...base, slippagePrice: -0.01 }).reason).toBe("invalid_execution_costs");
   });
 });
