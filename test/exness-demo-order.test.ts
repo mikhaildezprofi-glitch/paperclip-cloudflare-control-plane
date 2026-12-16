@@ -32,7 +32,7 @@ describe("XAUUSD DEMO execution kill switches", () => {
 
   it("rejects the daily loss limit before attempting any Exness request", async () => {
     const result = await submitDemoXauPosition(
-      { XAU_DEMO_TRADING_ENABLED: "true" },
+      { CACHE: cache, XAU_DEMO_TRADING_ENABLED: "true" },
       { ...input, dailyNetPnlUsd: -150 }
     );
     expect(result.status).toBe("BLOCKED_DAILY_LOSS");
