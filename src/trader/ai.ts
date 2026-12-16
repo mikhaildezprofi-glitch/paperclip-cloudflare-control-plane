@@ -121,7 +121,7 @@ async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
         typeof item?.["@type"] === "string" && item["@type"].includes("RetryInfo")
       );
       const retryDelay = String(retryInfo?.retryDelay ?? "");
-      const match = retryDelay.match(/^(\\d+(?:\\.\\d+)?)(s|ms)$/);
+      const match = retryDelay.match(/^(\d+(?:\.\d+)?)(s|ms)$/);
       if (match) {
         const amount = Number(match[1]);
         retryDelayMs = match[2] === "ms" ? amount : amount * 1000;
