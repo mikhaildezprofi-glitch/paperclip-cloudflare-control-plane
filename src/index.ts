@@ -1,4 +1,5 @@
-import { handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
+import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, submitDemoXauPosition } from "./exness";
+import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import { assessXauUsdRisk, type RiskAssessment } from "./trader/risk";
@@ -28,6 +29,7 @@ export interface Env {
   EXNESS_DISCOVERY_BASE_URL?: string;
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
+  XAU_DEMO_TRADING_ENABLED?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -418,7 +420,7 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
-async function handleXauAnalysis(env: Env): Promise<Response> {
+async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<Response> {
 
     const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
     if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
@@ -504,7 +506,7 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       else if (commissionAmount > 0 && (commissionType === "per_lot_per_side" || commissionType === "per_lot_per_trade")) commissionPerLotUsd = commissionAmount * 2;
       else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
       else if (commissionAmount > 0 && commissionType === "undefined") blockers.push("commission_type_unsupported");
-      riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, blockers };
+      riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, blockers };
       if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || typeof preflight.ready_for_demo_order !== "boolean" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
         const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
