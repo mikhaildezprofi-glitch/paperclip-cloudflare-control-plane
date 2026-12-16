@@ -527,6 +527,12 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     }, 0);
 
     const blockers: string[] = [];
+    let liveTick: XauLiveTick | null = null;
+    try {
+      liveTick = await readLatestXauTick(accessPoint, accountId, apiKey, signingKey);
+    } catch {
+      blockers.push("live_tick_not_verified");
+    }
     if (account.is_demo !== true || account.account_id !== accountId) blockers.push("account_not_verified_demo");
     if (settings.currency !== "USD") blockers.push("account_currency_not_usd");
     if (Math.abs(balanceUsd - 5000) > 0.01) blockers.push("demo_balance_not_5000_usd");
@@ -545,7 +551,7 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
 
     // Read-only API calls cannot prove Trading Full permission or provide a fresh
     // executable tick. Keep the order gate closed until both are verified.
-    blockers.push("trading_full_permission_not_verified", "live_tick_not_verified");
+    blockers.push("trading_full_permission_not_verified");
 
     return Response.json({
       ready_for_demo_order: blockers.length === 0,
@@ -568,7 +574,9 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
         commission_currency: commissionValue.currency ?? null
       },
       trading_full_permission_verified: false,
-      live_tick_verified: false,
+      live_tick_verified: liveTick !== null,
+      live_tick_age_ms: liveTick?.ageMs ?? null,
+      live_tick_spread_price: liveTick ? Number((liveTick.ask - liveTick.bid).toFixed(3)) : null,
       blockers
     }, { status: blockers.length === 0 ? 200 : 409 });
   } catch (error) {
