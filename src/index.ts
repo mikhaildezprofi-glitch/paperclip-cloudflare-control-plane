@@ -552,7 +552,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     const storedIdea = { ...idea, entryPrice: storedEntry, stopLossPrice: storedStop, takeProfitPrice: storedTarget };
     const status = analysis.consensus && riskAssessment?.allowed ? "PAPER_PENDING" : "REJECTED";
     const id = makeId();
-    await env.DB.prepare(
+    const signalInsert = await env.DB.prepare(
       "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
       id, normalized[normalized.length - 1].time, storedIdea.side, storedIdea.confidence,
@@ -560,6 +560,10 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       JSON.stringify({ ...storedIdea, technical: analysis.technical, models: analysis.models, risk_assessment: riskAssessment, risk_context: riskContext }),
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
+    if ((signalInsert.meta.changes ?? 0) === 0) {
+      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+      return json({ signal_id: saved?.id ?? null, already_processed: true, status: saved?.status ?? "UNKNOWN", mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
+    }
 
     let demoOrder: Record<string, unknown> | null = null;
     if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
