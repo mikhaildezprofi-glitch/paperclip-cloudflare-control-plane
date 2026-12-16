@@ -366,3 +366,117 @@ export async function handleExnessMarketCandles(env: ExnessEnv, requestUrl: URL)
     return publicError(error, "account");
   }
 }
+
+
+export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Response> {
+  const apiKey = env.EXNESS_API_KEY?.trim();
+  const privateKeyText = env.EXNESS_SECRET_KEY;
+  const accountId = env.EXNESS_ACCOUNT_ID?.trim();
+  const gatewayText = env.EXNESS_DISCOVERY_BASE_URL?.trim();
+  if (!apiKey || !privateKeyText || !accountId || !gatewayText) {
+    return Response.json({ ready_for_demo_order: false, blockers: ["exness_secrets_missing"] }, { status: 503 });
+  }
+
+  let gateway: string;
+  let signingKey: CryptoKey;
+  try {
+    gateway = safeHttpsUrl(gatewayText, ["api.exness.com", "api.exness-api.com"]).origin;
+    signingKey = await importSigningKey(privateKeyText);
+  } catch {
+    return Response.json({ ready_for_demo_order: false, blockers: ["exness_credentials_invalid"] }, { status: 503 });
+  }
+
+  const cacheKey = "exness:access-point:v1:" + accountId;
+  let accessPoint = await env.CACHE.get(cacheKey);
+  if (accessPoint) {
+    try { accessPoint = normalizeAccessPoint(accessPoint); } catch { accessPoint = null; }
+  }
+  if (!accessPoint) {
+    try {
+      const discoveryPath = "/v1/trading/access-point?account_id=" + accountId;
+      const discovery = await fetchSignedJson(gateway, discoveryPath, apiKey, signingKey);
+      accessPoint = normalizeAccessPoint(discovery.access_point);
+      if (discovery.account_id !== accountId) throw new Error("discovery_account_id_mismatch");
+      await env.CACHE.put(cacheKey, accessPoint, { expirationTtl: CACHE_TTL_SECONDS });
+    } catch (error) {
+      return publicError(error, "discovery");
+    }
+  }
+
+  try {
+    const [account, snapshot, conditions] = await Promise.all([
+      fetchSignedJson(accessPoint, "/v1/configuration/accounts/" + accountId + "/account", apiKey, signingKey),
+      fetchSignedJson(accessPoint, "/v1/trading/accounts/" + accountId + "/snapshot", apiKey, signingKey),
+      fetchSignedJson(accessPoint, "/v1/configuration/accounts/" + accountId + "/instruments/XAUUSD/conditions", apiKey, signingKey)
+    ]);
+
+    const now = new Date();
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+    const dealsQuery = new URLSearchParams({ from, to: now.toISOString(), limit: "200" });
+    const deals = await fetchSignedJson(accessPoint, "/v1/history/accounts/" + accountId + "/deals?" + dealsQuery.toString(), apiKey, signingKey);
+
+    const settings = account.settings && typeof account.settings === "object" ? account.settings as JsonObject : {};
+    const accountState = snapshot.account_state && typeof snapshot.account_state === "object" ? snapshot.account_state as JsonObject : {};
+    const positions = Array.isArray(snapshot.positions) ? snapshot.positions as JsonObject[] : [];
+    const dealRows = Array.isArray(deals.deals) ? deals.deals as JsonObject[] : [];
+    const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
+      ? conditions.commission_settings as JsonObject : {};
+    const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
+      ? commissionSettings.commission_value as JsonObject : {};
+
+    const balanceUsd = Number(accountState.balance);
+    const equityUsd = Number(accountState.equity);
+    const openPositions = positions.filter(position => position.state === "open").length;
+    const dailyNetPnlUsd = dealRows.reduce((sum, deal) => {
+      if (deal.type === "balance") return sum;
+      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
+      return sum + (Number(profit.amount ?? 0) || 0) + (Number(deal.commission ?? 0) || 0);
+    }, 0);
+
+    const blockers: string[] = [];
+    if (account.is_demo !== true || account.account_id !== accountId) blockers.push("account_not_verified_demo");
+    if (settings.currency !== "USD") blockers.push("account_currency_not_usd");
+    if (Math.abs(balanceUsd - 5000) > 0.01) blockers.push("demo_balance_not_5000_usd");
+    if (settings.trade_mode !== "enabled") blockers.push("account_trading_disabled");
+    if (settings.account_status !== "active") blockers.push("account_not_active");
+    if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
+    if (openPositions !== 0) blockers.push("open_positions_present");
+    if (!Array.isArray(deals.deals)) blockers.push("daily_deals_schema_unrecognized");
+    if (deals.next_cursor || deals.cursor) blockers.push("daily_deals_history_truncated");
+    if (Math.max(0, -dailyNetPnlUsd) >= 150) blockers.push("daily_loss_limit_reached");
+    if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled") blockers.push("xauusd_not_tradable");
+    if (![conditions.volume_min, conditions.volume_max, conditions.volume_step, conditions.contract_size].every(value => Number.isFinite(Number(value)) && Number(value) > 0)) blockers.push("xauusd_volume_rules_invalid");
+    if (commissionValue.currency && commissionValue.currency !== "USD") blockers.push("commission_currency_not_usd");
+
+    // Read-only API calls cannot prove Trading Full permission or provide a fresh
+    // executable tick. Keep the order gate closed until both are verified.
+    blockers.push("trading_full_permission_not_verified", "live_tick_not_verified");
+
+    return Response.json({
+      ready_for_demo_order: blockers.length === 0,
+      account_mode: account.is_demo === true ? "DEMO" : "NOT_DEMO",
+      currency: settings.currency ?? null,
+      balance_usd: Number.isFinite(balanceUsd) ? balanceUsd : null,
+      equity_usd: Number.isFinite(equityUsd) ? equityUsd : null,
+      daily_net_pnl_usd: Number.isFinite(dailyNetPnlUsd) ? Number(dailyNetPnlUsd.toFixed(2)) : null,
+      open_positions: openPositions,
+      instrument: {
+        name: conditions.instrument ?? null,
+        trade_mode: conditions.trade_mode ?? null,
+        point_digits: conditions.point_digits ?? null,
+        contract_size: conditions.contract_size ?? null,
+        volume_min: conditions.volume_min ?? null,
+        volume_max: conditions.volume_max ?? null,
+        volume_step: conditions.volume_step ?? null,
+        commission_type: commissionSettings.commission_type ?? null,
+        commission_amount: commissionValue.amount ?? null,
+        commission_currency: commissionValue.currency ?? null
+      },
+      trading_full_permission_verified: false,
+      live_tick_verified: false,
+      blockers
+    }, { status: blockers.length === 0 ? 200 : 409 });
+  } catch (error) {
+    return publicError(error, "account");
+  }
+}
