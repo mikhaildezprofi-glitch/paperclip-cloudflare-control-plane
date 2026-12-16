@@ -17,3 +17,5 @@ CREATE TABLE IF NOT EXISTS xau_ai_signals (
 );
 CREATE INDEX IF NOT EXISTS idx_xau_ai_signals_created ON xau_ai_signals(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_xau_ai_signals_status ON xau_ai_signals(status, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_xau_ai_signals_unique_candle ON xau_ai_signals(instrument, timeframe, candle_time);
