@@ -667,13 +667,24 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const approved = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals WHERE consensus = 1").first<{ total: number }>();
     const latest = await env.DB.prepare("SELECT created_at, candle_time, side, confidence, status FROM xau_ai_signals ORDER BY created_at DESC LIMIT 1").first<{ created_at: string; candle_time: string; side: string; confidence: number; status: string }>();
     const lastCycle = await env.CACHE.get("xau:paper:last-cycle");
+    const demoOrdersTotal = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_demo_orders").first<{ total: number }>();
+    const latestDemoOrder = await env.DB.prepare(
+      "SELECT created_at, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, operation_id, error_code, error_message FROM xau_demo_orders ORDER BY created_at DESC LIMIT 1"
+    ).first();
+    const unresolvedDemoOrders = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION')"
+    ).first<{ total: number }>();
+    const demoEnabled = env.XAU_DEMO_TRADING_ENABLED === "true";
     return json({
-      mode: "PAPER_ONLY",
+      mode: demoEnabled ? "DEMO_AUTO" : "PAPER_ONLY",
       scheduler: "every_5_minutes",
-      order_execution_enabled: false,
+      order_execution_enabled: demoEnabled,
       signals_total: total?.total ?? 0,
       consensus_signals: approved?.total ?? 0,
       latest_signal: latest ?? null,
+      demo_orders_total: demoOrdersTotal?.total ?? 0,
+      unresolved_demo_orders: unresolvedDemoOrders?.total ?? 0,
+      latest_demo_order: latestDemoOrder ?? null,
       last_cycle: lastCycle ? JSON.parse(lastCycle) : null
     });
   }
