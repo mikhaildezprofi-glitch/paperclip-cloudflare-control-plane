@@ -531,7 +531,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       else if (commissionAmount > 0 && (commissionType === "per_lot_per_side" || commissionType === "per_lot_per_trade")) commissionPerLotUsd = commissionAmount * 2;
       else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
       else if (commissionAmount > 0 && commissionType === "undefined") blockers.push("commission_type_unsupported");
-      riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, blockers };
+      riskContext = { accountMode: preflight.account_mode, currency: preflight.currency, balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, instrument, blockers };
       if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || typeof preflight.ready_for_demo_order !== "boolean" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
         const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
@@ -560,14 +560,66 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       JSON.stringify({ ...storedIdea, technical: analysis.technical, models: analysis.models, risk_assessment: riskAssessment, risk_context: riskContext }),
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
+
+    let demoOrder: Record<string, unknown> | null = null;
+    if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
+        riskAssessment?.allowed && riskContext && (storedIdea.side === "BUY" || storedIdea.side === "SELL") &&
+        typeof riskAssessment.volumeLots === "number") {
+      const unresolved = await env.DB.prepare(
+        "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
+      ).first<{ id: string; status: string }>();
+      if (unresolved) {
+        demoOrder = { status: "BLOCKED_UNRESOLVED_ORDER", blocking_order_status: unresolved.status };
+      } else {
+        const orderRowId = makeId();
+        const idempotencyKey = "xau-" + id.replace(/[^A-Za-z0-9._~-]/g, "");
+        const instrumentContext = riskContext.instrument as Record<string, unknown>;
+        const volumeLots = riskAssessment.volumeLots;
+        const requestRecord = {
+          signal_id: id, side: storedIdea.side, volume_lots: volumeLots,
+          entry_price: storedIdea.entryPrice, stop_loss_price: storedIdea.stopLossPrice,
+          take_profit_price: storedIdea.takeProfitPrice, live_tick_timestamp: riskContext.liveTickTimestamp
+        };
+        const inserted = await env.DB.prepare(
+          "INSERT OR IGNORE INTO xau_demo_orders (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json) VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?)"
+        ).bind(
+          orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
+          Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice), JSON.stringify(requestRecord)
+        ).run();
+        if ((inserted.meta.changes ?? 0) > 0) {
+          const result: DemoXauOrderResult = await submitDemoXauPosition(env, {
+            signalId: id, side: storedIdea.side, volumeLots,
+            stopLossPrice: Number(storedIdea.stopLossPrice), takeProfitPrice: Number(storedIdea.takeProfitPrice),
+            pointDigits: Number(instrumentContext.point_digits), liveBid: Number(riskContext.bid), liveAsk: Number(riskContext.ask),
+            liveTickTimestamp: String(riskContext.liveTickTimestamp), dailyNetPnlUsd: Number(riskContext.dailyNetPnlUsd)
+          });
+          const dbStatus = result.status === "BLOCKED_PERMISSION" ? "BLOCKED_PERMISSION" :
+            result.status === "PENDING" ? "PENDING" : result.status === "CONFIRMED" ? "CONFIRMED" :
+            result.status === "FAILED" ? "FAILED" : result.status === "UNKNOWN" ? "UNKNOWN" : "REJECTED";
+          await env.DB.prepare(
+            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+          ).bind(
+            result.operationId ?? null, dbStatus, result.errorCode ?? null,
+            result.errorMessage ?? (result.status === "CONFIRMED" || result.status === "PENDING" ? null : result.status),
+            JSON.stringify(result), orderRowId
+          ).run();
+          demoOrder = { ...result, database_status: dbStatus };
+        } else {
+          const existing = await env.DB.prepare("SELECT status, operation_id FROM xau_demo_orders WHERE signal_id = ? LIMIT 1").bind(id).first<{ status: string; operation_id: string | null }>();
+          demoOrder = existing ? { status: existing.status, operation_id: existing.operation_id } : { status: "UNKNOWN" };
+        }
+      }
+    }
+
     return json({
       signal_id: id,
-      mode: "PAPER_ONLY",
-      order_execution_enabled: false,
+      mode: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" ? "DEMO_AUTO" : "PAPER_ONLY",
+      order_execution_enabled: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true",
       consensus: analysis.consensus,
       signal: storedIdea,
       independent_review: analysis.review,
       risk_assessment: riskAssessment,
+      demo_order: demoOrder,
       technical: analysis.technical,
       models: analysis.models,
       status
