@@ -575,6 +575,8 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
       },
       trading_full_permission_verified: false,
       live_tick_verified: liveTick !== null,
+      live_tick_bid: liveTick?.bid ?? null,
+      live_tick_ask: liveTick?.ask ?? null,
       live_tick_age_ms: liveTick?.ageMs ?? null,
       live_tick_spread_price: liveTick ? Number((liveTick.ask - liveTick.bid).toFixed(3)) : null,
       blockers
