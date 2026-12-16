@@ -427,7 +427,7 @@ async function reconcilePendingDemoOrders(env: Env): Promise<void> {
   for (const row of pending.results ?? []) {
     try {
       const operation = await getExnessOperationStatus(env, row.operation_id);
-      const state = String(operation.status ?? "pending");
+      const state = String(operation.status ?? "pending").toLowerCase();
       if (state === "confirmed" || state === "rejected" || state === "failed") {
         await env.DB.prepare(
           "UPDATE xau_demo_orders SET status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
