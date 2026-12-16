@@ -327,7 +327,7 @@ export async function submitDemoXauPosition(
     const acknowledgement = await signedPostJson(connection.accessPoint, path, connection.apiKey, connection.signingKey, body, idempotencyKey);
     await env.CACHE.put("exness:xau:trading-full-permission-verified", "true", { expirationTtl: 86400 });
     const operationId = String(acknowledgement.operation_id ?? "");
-    if (!/^[0-9]{1,20}$/.test(operationId) || acknowledgement.status !== "accepted") {
+    if (!/^[0-9]{1,20}$/.test(operationId) || String(acknowledgement.status).toLowerCase() !== "accepted") {
       return { status: "UNKNOWN", idempotencyKey, errorMessage: "invalid_trade_acknowledgement" };
     }
     try {
@@ -337,7 +337,7 @@ export async function submitDemoXauPosition(
         connection.apiKey,
         connection.signingKey
       );
-      const status = String(operation.status);
+      const status = String(operation.status).toLowerCase();
       if (status === "confirmed") return { status: "CONFIRMED", operationId, idempotencyKey };
       if (status === "rejected") return { status: "REJECTED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
       if (status === "failed") return { status: "FAILED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
