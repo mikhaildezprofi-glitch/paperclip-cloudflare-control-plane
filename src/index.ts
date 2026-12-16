@@ -417,26 +417,9 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
-  // Exness exposes only a read-only, sanitized connection check. It does not
-  // grant access to the Paperclip administration API.
-  if (url.pathname === "/api/exness/status") {
-    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-    return handleExnessReadOnlyStatus(env);
-  }
+async function handleXauAnalysis(env: Env): Promise<Response> {
 
-  if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
-
-  if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
-    return handleExnessMarketCandles(env, url);
-  }
-  if (url.pathname === "/api/trader/market-data") {
-    return json({ error: "method_not_allowed" }, 405);
-  }
-
-
-  if (request.method === "POST" && url.pathname === "/api/trader/analyze") {
-    const marketResponse = await handleExnessMarketCandles(env, new URL("/api/trader/market-data?timeframe=M5&count=100", url.origin));
+    const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
     if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
     const market = await marketResponse.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
     if (!Array.isArray(market.candles) || market.candles.length < 60) {
@@ -471,12 +454,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (!Number.isFinite(latestTime) || Date.now() - latestTime > 10 * 60 * 1000 || latestTime > Date.now() + 60_000) {
       return json({ error: "market_data_stale", latest_candle_time: normalized[normalized.length - 1].time }, 409);
     }
+    const candleTime = normalized[normalized.length - 1].time;
+    const existing = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+    if (existing) return json({ signal_id: existing.id, already_processed: true, status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
     const analysis = await analyzeXauUsdWithAi(env, normalized);
     const id = makeId();
     const idea = analysis.idea;
     const status = analysis.consensus ? "PAPER_PENDING" : "REJECTED";
     await env.DB.prepare(
-      "INSERT INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
       id, normalized[normalized.length - 1].time, idea.side, idea.confidence,
       idea.entryPrice, idea.stopLossPrice, idea.takeProfitPrice,
@@ -496,12 +482,28 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }, 201);
   }
 
-  if (request.method === "GET" && url.pathname === "/api/trader/signals") {
-    const result = await env.DB.prepare(
-      "SELECT id, instrument, timeframe, candle_time, created_at, side, confidence, entry_price, stop_loss_price, take_profit_price, consensus, status, outcome_json FROM xau_ai_signals ORDER BY created_at DESC LIMIT 100"
-    ).all();
-    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
-    return json({ mode: "PAPER_ONLY", total: total?.total ?? 0, signals: result.results ?? [] });
+}
+
+async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+  // Exness exposes only a read-only, sanitized connection check. It does not
+  // grant access to the Paperclip administration API.
+  if (url.pathname === "/api/exness/status") {
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    return handleExnessReadOnlyStatus(env);
+  }
+
+  if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+
+  if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
+    return handleExnessMarketCandles(env, url);
+  }
+  if (url.pathname === "/api/trader/market-data") {
+    return json({ error: "method_not_allowed" }, 405);
+  }
+
+
+  if (request.method === "POST" && url.pathname === "/api/trader/analyze") {
+    return handleXauAnalysis(env);
   }
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
@@ -966,6 +968,12 @@ export default {
       } catch {
         // A failed coordinator tick must not prevent queue recovery and dispatch.
         // Its run lease expires and can be reclaimed by a later Cron invocation.
+      }
+
+      // Generate one dual-model XAUUSD paper signal every five minutes.
+      // This never submits broker orders.
+      if (new Date().getUTCMinutes() % 5 === 0) {
+        try { await handleXauAnalysis(env); } catch { /* next scheduled cycle retries */ }
       }
 
       // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
