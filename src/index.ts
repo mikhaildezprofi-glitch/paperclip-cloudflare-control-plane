@@ -1,6 +1,7 @@
 import { handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
+import { assessXauUsdRisk, type RiskAssessment } from "./trader/risk";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -458,15 +459,78 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
     const existing = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
     if (existing) return json({ signal_id: existing.id, already_processed: true, status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
     const analysis = await analyzeXauUsdWithAi(env, normalized);
-    const id = makeId();
     const idea = analysis.idea;
-    const status = analysis.consensus ? "PAPER_PENDING" : "REJECTED";
+    let riskAssessment: RiskAssessment | null = null;
+    let storedEntry = idea.entryPrice;
+    let storedStop = idea.stopLossPrice;
+    let storedTarget = idea.takeProfitPrice;
+    let riskContext: Record<string, unknown> | null = null;
+    if (analysis.consensus && idea.side !== "HOLD") {
+      const preflightResponse = await handleExnessDemoReadiness(env);
+      const preflight = await preflightResponse.json() as Record<string, unknown>;
+      const instrument = preflight.instrument && typeof preflight.instrument === "object"
+        ? preflight.instrument as Record<string, unknown> : {};
+      const blockers = Array.isArray(preflight.blockers)
+        ? (preflight.blockers as string[]).filter(reason => reason !== "trading_full_permission_not_verified")
+        : ["demo_preflight_unavailable"];
+      const balanceUsd = Number(preflight.balance_usd);
+      const dailyNetPnlUsd = Number(preflight.daily_net_pnl_usd);
+      const openPositions = Number(preflight.open_positions);
+      const bid = Number(preflight.live_tick_bid);
+      const ask = Number(preflight.live_tick_ask);
+      const pointDigits = Number(instrument.point_digits);
+      const contractSize = Number(instrument.contract_size);
+      const volumeMin = Number(instrument.volume_min);
+      const volumeMax = Number(instrument.volume_max);
+      const volumeStep = Number(instrument.volume_step);
+      const spreadPrice = ask - bid;
+      const stopDistance = idea.side === "BUY"
+        ? Number(idea.entryPrice) - Number(idea.stopLossPrice)
+        : Number(idea.stopLossPrice) - Number(idea.entryPrice);
+      const targetDistance = idea.side === "BUY"
+        ? Number(idea.takeProfitPrice) - Number(idea.entryPrice)
+        : Number(idea.entryPrice) - Number(idea.takeProfitPrice);
+      const entryPrice = idea.side === "BUY" ? ask : bid;
+      const factor = Number.isInteger(pointDigits) && pointDigits >= 0 && pointDigits <= 8 ? 10 ** pointDigits : 0;
+      const roundPrice = (price: number) => factor > 0 ? Number((Math.round(price * factor) / factor).toFixed(pointDigits)) : price;
+      const stopLossPrice = idea.side === "BUY" ? roundPrice(entryPrice - stopDistance) : roundPrice(entryPrice + stopDistance);
+      const takeProfitPrice = idea.side === "BUY" ? roundPrice(entryPrice + targetDistance) : roundPrice(entryPrice - targetDistance);
+      const commissionAmount = Number(instrument.commission_amount ?? 0);
+      const commissionType = String(instrument.commission_type ?? "undefined");
+      const commissionCurrency = String(instrument.commission_currency ?? "USD");
+      let commissionPerLotUsd = 0;
+      if (commissionCurrency !== "USD" && commissionAmount > 0) blockers.push("commission_currency_not_usd");
+      else if (!Number.isFinite(commissionAmount) || commissionAmount < 0) blockers.push("commission_amount_invalid");
+      else if (commissionAmount > 0 && (commissionType === "per_lot_per_side" || commissionType === "per_lot_per_trade")) commissionPerLotUsd = commissionAmount * 2;
+      else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
+      else if (commissionAmount > 0 && commissionType !== "undefined") blockers.push("commission_type_unsupported");
+      riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, blockers };
+      if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || preflight.ready_for_demo_order !== false && preflight.ready_for_demo_order !== true || !preflight.live_tick_verified) {
+        const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
+        const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
+        riskAssessment = { allowed: false, reason: blockers.join(",") || "demo_preflight_invalid", riskBudgetUsd: budget, dailyLossLimitUsd: dailyLimit, estimatedLossUsd: null, volumeLots: null, stopDistancePrice: Math.abs(entryPrice - stopLossPrice) };
+      } else {
+        riskAssessment = assessXauUsdRisk({
+          balanceUsd, dailyNetPnlUsd, openPositions, side: idea.side, entryPrice, stopLossPrice,
+          spreadPrice, maxSpreadPrice: 0.3, slippagePrice: 0.1, commissionPerLotUsd,
+          instrument: { volumeMin, volumeMax, volumeStep, contractSize }, preferredVolumeLots: 0.01
+        });
+      }
+      if (riskAssessment.allowed) {
+        storedEntry = entryPrice;
+        storedStop = stopLossPrice;
+        storedTarget = takeProfitPrice;
+      }
+    }
+    const storedIdea = { ...idea, entryPrice: storedEntry, stopLossPrice: storedStop, takeProfitPrice: storedTarget };
+    const status = analysis.consensus && riskAssessment?.allowed ? "PAPER_PENDING" : "REJECTED";
+    const id = makeId();
     await env.DB.prepare(
       "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
-      id, normalized[normalized.length - 1].time, idea.side, idea.confidence,
-      idea.entryPrice, idea.stopLossPrice, idea.takeProfitPrice,
-      JSON.stringify({ ...idea, technical: analysis.technical, models: analysis.models }),
+      id, normalized[normalized.length - 1].time, storedIdea.side, storedIdea.confidence,
+      storedIdea.entryPrice, storedIdea.stopLossPrice, storedIdea.takeProfitPrice,
+      JSON.stringify({ ...storedIdea, technical: analysis.technical, models: analysis.models, risk_assessment: riskAssessment, risk_context: riskContext }),
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
     return json({
@@ -474,8 +538,9 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       mode: "PAPER_ONLY",
       order_execution_enabled: false,
       consensus: analysis.consensus,
-      signal: idea,
+      signal: storedIdea,
       independent_review: analysis.review,
+      risk_assessment: riskAssessment,
       technical: analysis.technical,
       models: analysis.models,
       status
