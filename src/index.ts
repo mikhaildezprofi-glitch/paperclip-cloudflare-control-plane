@@ -486,6 +486,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   // Exness exposes only a read-only, sanitized connection check. It does not
   // grant access to the Paperclip administration API.
   if (request.method === "GET" && url.pathname === "/api/trader/demo-readiness") {
+    try {
     const cached = await env.CACHE.get("xau:demo-readiness");
     if (cached) return json(JSON.parse(cached));
     const response = await handleExnessDemoReadiness(env);
@@ -504,6 +505,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     };
     await env.CACHE.put("xau:demo-readiness", JSON.stringify(safe), { expirationTtl: 30 });
     return json(safe, response.status);
+    } catch (error) {
+      const diagnostic = env.APP_ENV === "test" && error instanceof Error ? error.message.slice(0, 160) : undefined;
+      return json({ ready_for_demo_order: false, blockers: ["preflight_internal_error"], ...(diagnostic ? { diagnostic } : {}) }, 500);
+    }
   }
 
   if (url.pathname === "/api/exness/status") {
