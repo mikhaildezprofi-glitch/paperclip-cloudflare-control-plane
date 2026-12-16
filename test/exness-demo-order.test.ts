@@ -40,7 +40,7 @@ describe("XAUUSD DEMO execution kill switches", () => {
 
   it("rejects an excessive spread before attempting any Exness request", async () => {
     const result = await submitDemoXauPosition(
-      { XAU_DEMO_TRADING_ENABLED: "true" },
+      { CACHE: cache, XAU_DEMO_TRADING_ENABLED: "true" },
       { ...input, liveAsk: 2306 }
     );
     expect(result.status).toBe("BLOCKED_STALE_TICK");
