@@ -1,4 +1,5 @@
-import { handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
+import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, submitDemoXauPosition } from "./exness";
+import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import { assessXauUsdRisk, type RiskAssessment } from "./trader/risk";
@@ -28,6 +29,7 @@ export interface Env {
   EXNESS_DISCOVERY_BASE_URL?: string;
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
+  XAU_DEMO_TRADING_ENABLED?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -418,7 +420,32 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
-async function handleXauAnalysis(env: Env): Promise<Response> {
+async function reconcilePendingDemoOrders(env: Env): Promise<void> {
+  const pending = await env.DB.prepare(
+    "SELECT id, operation_id FROM xau_demo_orders WHERE status = 'PENDING' AND operation_id IS NOT NULL ORDER BY created_at ASC LIMIT 10"
+  ).all<{ id: string; operation_id: string }>();
+  for (const row of pending.results ?? []) {
+    try {
+      const operation = await getExnessOperationStatus(env, row.operation_id);
+      const state = String(operation.status ?? "pending").toLowerCase();
+      if (state === "confirmed" || state === "rejected" || state === "failed") {
+        await env.DB.prepare(
+          "UPDATE xau_demo_orders SET status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+        ).bind(
+          state.toUpperCase(),
+          typeof operation.error_code === "number" ? operation.error_code : null,
+          typeof operation.error_message === "string" ? operation.error_message : null,
+          JSON.stringify(operation),
+          row.id
+        ).run();
+      }
+    } catch {
+      // Keep pending if status cannot be fetched; never submit a duplicate order.
+    }
+  }
+}
+
+async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<Response> {
 
     const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
     if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
@@ -504,7 +531,7 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       else if (commissionAmount > 0 && (commissionType === "per_lot_per_side" || commissionType === "per_lot_per_trade")) commissionPerLotUsd = commissionAmount * 2;
       else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
       else if (commissionAmount > 0 && commissionType === "undefined") blockers.push("commission_type_unsupported");
-      riskContext = { balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, blockers };
+      riskContext = { accountMode: preflight.account_mode, currency: preflight.currency, balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, instrument, blockers };
       if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || typeof preflight.ready_for_demo_order !== "boolean" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
         const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
@@ -525,7 +552,7 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
     const storedIdea = { ...idea, entryPrice: storedEntry, stopLossPrice: storedStop, takeProfitPrice: storedTarget };
     const status = analysis.consensus && riskAssessment?.allowed ? "PAPER_PENDING" : "REJECTED";
     const id = makeId();
-    await env.DB.prepare(
+    const signalInsert = await env.DB.prepare(
       "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
       id, normalized[normalized.length - 1].time, storedIdea.side, storedIdea.confidence,
@@ -533,14 +560,70 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       JSON.stringify({ ...storedIdea, technical: analysis.technical, models: analysis.models, risk_assessment: riskAssessment, risk_context: riskContext }),
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
+    if ((signalInsert.meta.changes ?? 0) === 0) {
+      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+      return json({ signal_id: saved?.id ?? null, already_processed: true, status: saved?.status ?? "UNKNOWN", mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
+    }
+
+    let demoOrder: Record<string, unknown> | null = null;
+    if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
+        riskAssessment?.allowed && riskContext && (storedIdea.side === "BUY" || storedIdea.side === "SELL") &&
+        typeof riskAssessment.volumeLots === "number") {
+      const unresolved = await env.DB.prepare(
+        "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
+      ).first<{ id: string; status: string }>();
+      if (unresolved) {
+        demoOrder = { status: "BLOCKED_UNRESOLVED_ORDER", blocking_order_status: unresolved.status };
+      } else {
+        const orderRowId = makeId();
+        const idempotencyKey = "xau-" + id.replace(/[^A-Za-z0-9._~-]/g, "");
+        const instrumentContext = riskContext.instrument as Record<string, unknown>;
+        const volumeLots = riskAssessment.volumeLots;
+        const requestRecord = {
+          signal_id: id, side: storedIdea.side, volume_lots: volumeLots,
+          entry_price: storedIdea.entryPrice, stop_loss_price: storedIdea.stopLossPrice,
+          take_profit_price: storedIdea.takeProfitPrice, live_tick_timestamp: riskContext.liveTickTimestamp
+        };
+        const inserted = await env.DB.prepare(
+          "INSERT OR IGNORE INTO xau_demo_orders (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json) VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?)"
+        ).bind(
+          orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
+          Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice), JSON.stringify(requestRecord)
+        ).run();
+        if ((inserted.meta.changes ?? 0) > 0) {
+          const result: DemoXauOrderResult = await submitDemoXauPosition(env, {
+            signalId: id, side: storedIdea.side, volumeLots,
+            stopLossPrice: Number(storedIdea.stopLossPrice), takeProfitPrice: Number(storedIdea.takeProfitPrice),
+            pointDigits: Number(instrumentContext.point_digits), liveBid: Number(riskContext.bid), liveAsk: Number(riskContext.ask),
+            liveTickTimestamp: String(riskContext.liveTickTimestamp), dailyNetPnlUsd: Number(riskContext.dailyNetPnlUsd)
+          });
+          const dbStatus = result.status === "BLOCKED_PERMISSION" ? "BLOCKED_PERMISSION" :
+            result.status === "PENDING" ? "PENDING" : result.status === "CONFIRMED" ? "CONFIRMED" :
+            result.status === "FAILED" ? "FAILED" : result.status === "UNKNOWN" ? "UNKNOWN" : "REJECTED";
+          await env.DB.prepare(
+            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+          ).bind(
+            result.operationId ?? null, dbStatus, result.errorCode ?? null,
+            result.errorMessage ?? (result.status === "CONFIRMED" || result.status === "PENDING" ? null : result.status),
+            JSON.stringify(result), orderRowId
+          ).run();
+          demoOrder = { ...result, database_status: dbStatus };
+        } else {
+          const existing = await env.DB.prepare("SELECT status, operation_id FROM xau_demo_orders WHERE signal_id = ? LIMIT 1").bind(id).first<{ status: string; operation_id: string | null }>();
+          demoOrder = existing ? { status: existing.status, operation_id: existing.operation_id } : { status: "UNKNOWN" };
+        }
+      }
+    }
+
     return json({
       signal_id: id,
-      mode: "PAPER_ONLY",
-      order_execution_enabled: false,
+      mode: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" ? "DEMO_AUTO" : "PAPER_ONLY",
+      order_execution_enabled: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true",
       consensus: analysis.consensus,
       signal: storedIdea,
       independent_review: analysis.review,
       risk_assessment: riskAssessment,
+      demo_order: demoOrder,
       technical: analysis.technical,
       models: analysis.models,
       status
@@ -588,18 +671,44 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const approved = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals WHERE consensus = 1").first<{ total: number }>();
     const latest = await env.DB.prepare("SELECT created_at, candle_time, side, confidence, status FROM xau_ai_signals ORDER BY created_at DESC LIMIT 1").first<{ created_at: string; candle_time: string; side: string; confidence: number; status: string }>();
     const lastCycle = await env.CACHE.get("xau:paper:last-cycle");
+    const demoOrdersTotal = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_demo_orders").first<{ total: number }>();
+    const latestDemoOrder = await env.DB.prepare(
+      "SELECT created_at, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, operation_id, error_code, error_message FROM xau_demo_orders ORDER BY created_at DESC LIMIT 1"
+    ).first();
+    const unresolvedDemoOrders = await env.DB.prepare(
+      "SELECT COUNT(*) AS total FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION')"
+    ).first<{ total: number }>();
+    const demoEnabled = env.XAU_DEMO_TRADING_ENABLED === "true";
     return json({
-      mode: "PAPER_ONLY",
+      mode: demoEnabled ? "DEMO_AUTO" : "PAPER_ONLY",
       scheduler: "every_5_minutes",
-      order_execution_enabled: false,
+      order_execution_enabled: demoEnabled,
       signals_total: total?.total ?? 0,
       consensus_signals: approved?.total ?? 0,
       latest_signal: latest ?? null,
+      demo_orders_total: demoOrdersTotal?.total ?? 0,
+      unresolved_demo_orders: unresolvedDemoOrders?.total ?? 0,
+      latest_demo_order: latestDemoOrder ?? null,
       last_cycle: lastCycle ? JSON.parse(lastCycle) : null
     });
   }
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
+
+  if (request.method === "GET" && url.pathname === "/api/trader/demo-orders") {
+    const result = await env.DB.prepare(
+      "SELECT id, signal_id, operation_id, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, error_code, error_message, created_at, updated_at FROM xau_demo_orders ORDER BY created_at DESC LIMIT 50"
+    ).all();
+    return json({ demo_orders: result.results ?? [] });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/signals") {
+    const result = await env.DB.prepare(
+      "SELECT id, instrument, timeframe, candle_time, created_at, side, confidence, entry_price, stop_loss_price, take_profit_price, consensus, status, outcome_json FROM xau_ai_signals ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
+    return json({ mode: env.XAU_DEMO_TRADING_ENABLED === "true" ? "DEMO_AUTO" : "PAPER_ONLY", total: total?.total ?? 0, signals: result.results ?? [] });
+  }
 
   if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
     return handleExnessMarketCandles(env, url);
@@ -1071,10 +1180,11 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Keep XAUUSD analysis independent of Hermes latency. A slow coordinator
     // must not delay or skip the five-minute market-analysis cycle.
-    if (new Date().getUTCMinutes() % 5 === 0) {
+    if (new Date(_controller.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil((async () => {
         try {
-          const response = await handleXauAnalysis(env);
+          await reconcilePendingDemoOrders(env);
+          const response = await handleXauAnalysis(env, true);
           const result = await response.clone().json().catch(() => ({})) as Record<string, unknown>;
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
             checked_at: new Date().toISOString(),

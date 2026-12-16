@@ -8,6 +8,7 @@ export interface ExnessEnv {
   EXNESS_SECRET_KEY?: string;
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
+  XAU_DEMO_TRADING_ENABLED?: string;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -137,6 +138,225 @@ async function fetchSignedJson(host: string, path: string, apiKey: string, signi
     throw new Error("invalid_exness_json_response");
   }
   return body as JsonObject;
+}
+
+interface ExnessConnection {
+  accountId: string;
+  apiKey: string;
+  signingKey: CryptoKey;
+  accessPoint: string;
+}
+
+async function resolveExnessConnection(env: ExnessEnv): Promise<ExnessConnection> {
+  const apiKey = env.EXNESS_API_KEY?.trim();
+  const privateKeyText = env.EXNESS_SECRET_KEY;
+  const accountId = env.EXNESS_ACCOUNT_ID?.trim();
+  const gatewayText = env.EXNESS_DISCOVERY_BASE_URL?.trim();
+  if (!apiKey || !privateKeyText || !accountId || !gatewayText) throw new Error("exness_secrets_missing");
+  if (!/^[1-9][0-9]{0,19}$/.test(accountId) || BigInt(accountId) > 18446744073709551615n) throw new Error("invalid_account_id_format");
+  const gateway = safeHttpsUrl(gatewayText, ["api.exness.com", "api.exness-api.com"]).origin;
+  const signingKey = await importSigningKey(privateKeyText);
+  const cacheKey = "exness:access-point:v1:" + accountId;
+  let accessPoint = await env.CACHE.get(cacheKey);
+  if (accessPoint) {
+    try { accessPoint = normalizeAccessPoint(accessPoint); } catch { accessPoint = null; }
+  }
+  if (!accessPoint) {
+    const discoveryPath = "/v1/trading/access-point?account_id=" + accountId;
+    const discovery = await fetchSignedJson(gateway, discoveryPath, apiKey, signingKey);
+    if (discovery.account_id !== accountId) throw new Error("discovery_account_id_mismatch");
+    accessPoint = normalizeAccessPoint(discovery.access_point);
+    await env.CACHE.put(cacheKey, accessPoint, { expirationTtl: CACHE_TTL_SECONDS });
+  }
+  return { accountId, apiKey, signingKey, accessPoint };
+}
+
+async function signedPostJson(
+  host: string,
+  path: string,
+  apiKey: string,
+  signingKey: CryptoKey,
+  body: JsonObject,
+  idempotencyKey: string
+): Promise<JsonObject> {
+  if (!/^[A-Za-z0-9._~-]{5,128}$/.test(idempotencyKey)) throw new Error("invalid_idempotency_key");
+  const bodyText = JSON.stringify(body);
+  const bodyHash = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyText))));
+  const timestamp = Date.now();
+  const payload = {
+    api_key: apiKey,
+    idempotency_key: idempotencyKey,
+    timestamp,
+    sign_version: 1,
+    method: "POST",
+    path,
+    body_hash: bodyHash
+  };
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", signingKey, payloadBytes));
+  const headers = new Headers({
+    "accept": "application/json",
+    "content-type": "application/json",
+    "user-agent": "Paperclip-XAUUSD-DEMO/0.1",
+    "EXN-API-KEY": apiKey,
+    "EXN-TIMESTAMP": String(timestamp),
+    "EXN-SIGN-VERSION": "1",
+    "EXN-IDEMPOTENCY-KEY": idempotencyKey,
+    "EXN-DATA": base64Url(payloadBytes),
+    "EXN-SIGN": base64Url(signature)
+  });
+  const response = await fetch(host + path, {
+    method: "POST",
+    headers,
+    body: bodyText,
+    redirect: "manual",
+    signal: AbortSignal.timeout(15000)
+  });
+  const result: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = result && typeof result === "object" ? result as JsonObject : {};
+    throw new ExnessHttpError(
+      response.status,
+      typeof error.code === "number" ? error.code : undefined,
+      typeof error.error_message === "string" ? error.error_message : undefined
+    );
+  }
+  if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("invalid_exness_json_response");
+  return result as JsonObject;
+}
+
+export interface DemoXauOrderInput {
+  signalId: string;
+  side: "BUY" | "SELL";
+  volumeLots: number;
+  stopLossPrice: number;
+  takeProfitPrice: number;
+  pointDigits: number;
+  liveBid: number;
+  liveAsk: number;
+  liveTickTimestamp: string;
+  dailyNetPnlUsd: number;
+}
+
+export interface DemoXauOrderResult {
+  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_DAILY_LOSS" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
+    "BLOCKED_POSITION" | "BLOCKED_INSTRUMENT" | "BLOCKED_PRICE" | "BLOCKED_PERMISSION" |
+    "PENDING" | "CONFIRMED" | "REJECTED" | "FAILED" | "UNKNOWN";
+  operationId?: string;
+  idempotencyKey: string;
+  errorCode?: number;
+  errorMessage?: string;
+}
+
+export async function getExnessOperationStatus(env: ExnessEnv, operationId: string): Promise<JsonObject> {
+  if (!/^[0-9]{1,20}$/.test(operationId)) throw new Error("invalid_operation_id");
+  const connection = await resolveExnessConnection(env);
+  const path = "/v1/trading/accounts/" + connection.accountId + "/operations/" + operationId;
+  return fetchSignedJson(connection.accessPoint, path, connection.apiKey, connection.signingKey);
+}
+
+export async function submitDemoXauPosition(
+  env: ExnessEnv,
+  input: DemoXauOrderInput
+): Promise<DemoXauOrderResult> {
+  const idempotencyKey = "xau-" + input.signalId.replace(/[^A-Za-z0-9._~-]/g, "");
+  if (env.XAU_DEMO_TRADING_ENABLED !== "true") return { status: "DISABLED", idempotencyKey };
+  const tickTime = Date.parse(input.liveTickTimestamp);
+  const tickAge = Date.now() - tickTime;
+  if (!Number.isFinite(tickTime) || tickAge < -1000 || tickAge > 3000 ||
+      !Number.isFinite(input.liveBid) || !Number.isFinite(input.liveAsk) ||
+      input.liveBid <= 0 || input.liveAsk < input.liveBid || input.liveAsk - input.liveBid > 0.3) {
+    return { status: "BLOCKED_STALE_TICK", idempotencyKey };
+  }
+  if (!Number.isFinite(input.dailyNetPnlUsd) || input.dailyNetPnlUsd <= -150) {
+    return { status: "BLOCKED_DAILY_LOSS", idempotencyKey };
+  }
+
+  try {
+    const connection = await resolveExnessConnection(env);
+    const accountPath = "/v1/configuration/accounts/" + connection.accountId + "/account";
+    const snapshotPath = "/v1/trading/accounts/" + connection.accountId + "/snapshot";
+    const conditionsPath = "/v1/configuration/accounts/" + connection.accountId + "/instruments/XAUUSD/conditions";
+    const [account, snapshot, conditions] = await Promise.all([
+      fetchSignedJson(connection.accessPoint, accountPath, connection.apiKey, connection.signingKey),
+      fetchSignedJson(connection.accessPoint, snapshotPath, connection.apiKey, connection.signingKey),
+      fetchSignedJson(connection.accessPoint, conditionsPath, connection.apiKey, connection.signingKey)
+    ]);
+    const settings = account.settings && typeof account.settings === "object" ? account.settings as JsonObject : {};
+    const accountState = snapshot.account_state && typeof snapshot.account_state === "object" ? snapshot.account_state as JsonObject : {};
+    const positions = Array.isArray(snapshot.positions) ? snapshot.positions as JsonObject[] : null;
+    const balance = Number(accountState.balance);
+    if (account.is_demo !== true || account.account_id !== connection.accountId) return { status: "BLOCKED_NOT_DEMO", idempotencyKey };
+    if (settings.currency !== "USD" || settings.account_status !== "active" ||
+        settings.trade_mode !== "enabled" || !Number.isFinite(balance) || Math.abs(balance - 5000) > 0.01) {
+      return { status: "BLOCKED_ACCOUNT", idempotencyKey };
+    }
+    if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
+    const orderTypes = Array.isArray(conditions.order_types) ? conditions.order_types as string[] : [];
+    const min = Number(conditions.volume_min);
+    const max = Number(conditions.volume_max);
+    const step = Number(conditions.volume_step);
+    const digits = Number(conditions.point_digits);
+    if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled" ||
+        !orderTypes.includes("market") || ![min, max, step].every(v => Number.isFinite(v) && v > 0) ||
+        !Number.isInteger(digits) || digits !== input.pointDigits ||
+        input.volumeLots < min || input.volumeLots > max ||
+        Math.abs(Math.round(input.volumeLots / step) * step - input.volumeLots) > 1e-8) {
+      return { status: "BLOCKED_INSTRUMENT", idempotencyKey };
+    }
+    const factor = 10 ** digits;
+    const stop = Number((Math.round(input.stopLossPrice * factor) / factor).toFixed(digits));
+    const target = Number((Math.round(input.takeProfitPrice * factor) / factor).toFixed(digits));
+    const levelsValid = input.side === "BUY"
+      ? stop < input.liveAsk && target > input.liveAsk
+      : stop > input.liveBid && target < input.liveBid;
+    if (!levelsValid || Math.abs(stop - input.stopLossPrice) > 1e-8 || Math.abs(target - input.takeProfitPrice) > 1e-8) {
+      return { status: "BLOCKED_PRICE", idempotencyKey };
+    }
+
+    const path = "/v1/trading/accounts/" + connection.accountId + "/positions";
+    const volumeDecimals = Math.max(0, (String(step).split(".")[1] ?? "").length);
+    const body: JsonObject = {
+      instrument: "XAUUSD",
+      side: input.side === "BUY" ? "buy" : "sell",
+      volume: input.volumeLots.toFixed(volumeDecimals),
+      stop_loss_price: stop.toFixed(digits),
+      take_profit_price: target.toFixed(digits),
+      comment: "Paperclip XAUUSD DEMO"
+    };
+    const acknowledgement = await signedPostJson(connection.accessPoint, path, connection.apiKey, connection.signingKey, body, idempotencyKey);
+    await env.CACHE.put("exness:xau:trading-full-permission-verified", "true", { expirationTtl: 86400 });
+    const operationId = String(acknowledgement.operation_id ?? "");
+    if (!/^[0-9]{1,20}$/.test(operationId) || String(acknowledgement.status).toLowerCase() !== "accepted") {
+      return { status: "UNKNOWN", idempotencyKey, errorMessage: "invalid_trade_acknowledgement" };
+    }
+    try {
+      const operation = await fetchSignedJson(
+        connection.accessPoint,
+        "/v1/trading/accounts/" + connection.accountId + "/operations/" + operationId,
+        connection.apiKey,
+        connection.signingKey
+      );
+      const status = String(operation.status).toLowerCase();
+      if (status === "confirmed") return { status: "CONFIRMED", operationId, idempotencyKey };
+      if (status === "rejected") return { status: "REJECTED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
+      if (status === "failed") return { status: "FAILED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? "") };
+    } catch {
+      // ACK is durable; keep the operation pending and reconcile on the next cron.
+    }
+    return { status: "PENDING", operationId, idempotencyKey };
+  } catch (error) {
+    if (error instanceof ExnessHttpError) {
+      if (error.code === 1002 || error.status === 403) return { status: "BLOCKED_PERMISSION", idempotencyKey, errorCode: error.code, errorMessage: error.errorMessage };
+      return {
+        status: error.status >= 500 ? "FAILED" : "REJECTED",
+        idempotencyKey,
+        errorCode: error.code,
+        errorMessage: error.errorMessage
+      };
+    }
+    return { status: "UNKNOWN", idempotencyKey, errorMessage: error instanceof Error ? error.message.slice(0, 120) : "unknown_error" };
+  }
 }
 
 class ExnessHttpError extends Error {
@@ -508,9 +728,13 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
       const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
       return typeof profit.currency === "string" && profit.currency !== "USD";
     });
-    const dailyDealsSchemaInvalid = !dealsItemsValid || dealRows.some(item =>
-      !item.deal || typeof item.deal !== "object" || typeof (item.deal as JsonObject).type !== "string"
-    );
+    const dailyDealsSchemaInvalid = !dealsItemsValid || dealRows.some(item => {
+      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
+      if (typeof deal.type !== "string") return true;
+      if (deal.type === "balance") return false;
+      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
+      return !Number.isFinite(Number(profit.amount)) || profit.currency !== "USD";
+    });
     const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
       ? conditions.commission_settings as JsonObject : {};
     const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
@@ -551,7 +775,8 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
 
     // Read-only API calls cannot prove Trading Full permission. A fresh
     // executable tick is verified separately. Keep the order gate closed until Trading Full permission is proven by a safe demo-only order attempt.
-    blockers.push("trading_full_permission_not_verified");
+    const tradingFullPermissionVerified = (await env.CACHE.get("exness:xau:trading-full-permission-verified")) === "true";
+    if (!tradingFullPermissionVerified) blockers.push("trading_full_permission_not_verified");
 
     return Response.json({
       ready_for_demo_order: blockers.length === 0,
@@ -573,9 +798,10 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
         commission_amount: commissionValue.amount ?? null,
         commission_currency: commissionValue.currency ?? null
       },
-      trading_full_permission_verified: false,
+      trading_full_permission_verified: tradingFullPermissionVerified,
       live_tick_verified: liveTick !== null,
       live_tick_bid: liveTick?.bid ?? null,
+      live_tick_timestamp: liveTick?.timestamp ?? null,
       live_tick_ask: liveTick?.ask ?? null,
       live_tick_age_ms: liveTick?.ageMs ?? null,
       live_tick_spread_price: liveTick ? Number((liveTick.ask - liveTick.bid).toFixed(3)) : null,
