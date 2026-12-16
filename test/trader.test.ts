@@ -33,26 +33,26 @@ describe("XAUUSD technical snapshot", () => {
 describe("XAUUSD deterministic risk manager", () => {
   const instrument = { volumeMin: 0.01, volumeMax: 200, volumeStep: 0.01, contractSize: 100 };
 
-  it("caps risk to $0.25 and respects the preferred 0.01 lot size", () => {
+  it("caps risk to 1% ($0.50 on $50) and respects the preferred 0.01 lot size", () => {
     const result = assessXauUsdRisk({
       balanceUsd: 50,
       dailyNetPnlUsd: 0,
       openPositions: 0,
       entryPrice: 4000,
-      stopLossPrice: 3999.8,
+      stopLossPrice: 3999.49,
       spreadPrice: 0.1,
       maxSpreadPrice: 0.3,
       instrument,
       preferredVolumeLots: 0.01
     });
     expect(result.allowed).toBe(true);
-    expect(result.riskBudgetUsd).toBe(0.25);
-    expect(result.dailyLossLimitUsd).toBe(0.75);
+    expect(result.riskBudgetUsd).toBe(0.5);
+    expect(result.dailyLossLimitUsd).toBe(1.5);
     expect(result.volumeLots).toBe(0.01);
-    expect(result.estimatedLossUsd).toBe(0.2);
+    expect(result.estimatedLossUsd).toBe(0.5);
   });
 
-  it("rejects a minimum lot when its stop loss would exceed the $0.25 budget", () => {
+  it("rejects a minimum lot when market-based stop risk exceeds the $0.50 budget", () => {
     const result = assessXauUsdRisk({
       balanceUsd: 50,
       dailyNetPnlUsd: 0,
@@ -68,13 +68,13 @@ describe("XAUUSD deterministic risk manager", () => {
     expect(result.reason).toBe("minimum_volume_exceeds_risk_budget");
   });
 
-  it("blocks entries after the $0.75 daily loss limit", () => {
+  it("blocks entries at the 3% ($1.50 on $50) daily loss limit", () => {
     const result = assessXauUsdRisk({
       balanceUsd: 50,
-      dailyNetPnlUsd: -0.75,
+      dailyNetPnlUsd: -1.5,
       openPositions: 0,
       entryPrice: 4000,
-      stopLossPrice: 3999.8,
+      stopLossPrice: 3999.5,
       spreadPrice: 0.1,
       maxSpreadPrice: 0.3,
       instrument,
