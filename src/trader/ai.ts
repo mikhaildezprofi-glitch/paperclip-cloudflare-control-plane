@@ -72,12 +72,15 @@ function parseReview(value: Record<string, unknown>): AiReview {
 }
 
 async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
-  const retryableStatuses = new Set([429, 500, 502, 503, 504]);
   let response: Response | null = null;
   let networkFailed = false;
+  let retryDelayMs: number | null = null;
+  let quotaFailureId = "";
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     networkFailed = false;
+    retryDelayMs = null;
+    quotaFailureId = "";
     try {
       response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
         method: "POST",
@@ -92,26 +95,62 @@ async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
       networkFailed = true;
     }
 
-    const shouldRetry = attempt < 2 && (networkFailed || (response !== null && retryableStatuses.has(response.status)));
-    if (!shouldRetry) break;
-
-    let delayMs = attempt === 0 ? 1000 : 3000;
-    if (response) {
-      const retryAfter = response.headers.get("retry-after");
-      if (retryAfter) {
-        const seconds = Number(retryAfter);
-        const retryAt = Date.parse(retryAfter);
-        const requestedDelay = Number.isFinite(seconds) ? seconds * 1000 :
-          Number.isFinite(retryAt) ? retryAt - Date.now() : NaN;
-        if (Number.isFinite(requestedDelay)) delayMs = Math.max(250, Math.min(5000, requestedDelay));
+    if (networkFailed) {
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
+        continue;
       }
+      break;
+    }
+    if (!response) break;
+    if (response.ok) break;
+
+    if (response.status === 429) {
+      const errorData: any = await response.clone().json().catch(() => null);
+      const details = Array.isArray(errorData?.error?.details) ? errorData.error.details : [];
+      const quotaFailure = details.find((item: any) =>
+        typeof item?.["@type"] === "string" && item["@type"].includes("QuotaFailure")
+      );
+      if (quotaFailure) {
+        const violation = Array.isArray(quotaFailure.violations) ? quotaFailure.violations[0] : null;
+        const rawId = String(violation?.quotaId ?? violation?.quotaMetric ?? "resource_exhausted");
+        quotaFailureId = rawId.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 100);
+        break;
+      }
+      const retryInfo = details.find((item: any) =>
+        typeof item?.["@type"] === "string" && item["@type"].includes("RetryInfo")
+      );
+      const retryDelay = String(retryInfo?.retryDelay ?? "");
+      const match = retryDelay.match(/^(\\d+(?:\\.\\d+)?)(s|ms)$/);
+      if (match) {
+        const amount = Number(match[1]);
+        retryDelayMs = match[2] === "ms" ? amount : amount * 1000;
+      }
+      const header = response.headers.get("retry-after");
+      if (retryDelayMs === null && header) {
+        const seconds = Number(header);
+        const date = Date.parse(header);
+        const parsed = Number.isFinite(seconds) ? seconds * 1000 :
+          Number.isFinite(date) ? date - Date.now() : NaN;
+        if (Number.isFinite(parsed)) retryDelayMs = parsed;
+      }
+      // A 429 without explicit retry guidance is not blindly retried.
+      if (retryDelayMs === null || attempt === 2) break;
       await response.body?.cancel();
       response = null;
+      await new Promise(resolve => setTimeout(resolve, Math.max(250, Math.min(60_000, retryDelayMs))));
+      continue;
     }
-    await new Promise(resolve => setTimeout(resolve, delayMs));
+
+    const retryable = [500, 502, 503, 504].includes(response.status);
+    if (!retryable || attempt === 2) break;
+    await response.body?.cancel();
+    response = null;
+    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
   }
 
   if (networkFailed) throw new Error("gemini_network_error");
+  if (quotaFailureId) throw new Error("gemini_quota_exhausted_" + quotaFailureId);
   if (!response) throw new Error("gemini_no_response");
   const data: any = await response.json().catch(() => null);
   if (!response.ok) throw new Error("gemini_http_" + response.status);
@@ -119,7 +158,6 @@ async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
   if (typeof text !== "string" || !text) throw new Error("gemini_empty_response");
   return text;
 }
-
 async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
