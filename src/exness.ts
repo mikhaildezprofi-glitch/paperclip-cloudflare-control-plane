@@ -417,8 +417,13 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
 
     const settings = account.settings && typeof account.settings === "object" ? account.settings as JsonObject : {};
     const accountState = snapshot.account_state && typeof snapshot.account_state === "object" ? snapshot.account_state as JsonObject : {};
-    const positions = Array.isArray(snapshot.positions) ? snapshot.positions as JsonObject[] : [];
+    const positionsValid = Array.isArray(snapshot.positions);
+    const positions = positionsValid ? snapshot.positions as JsonObject[] : [];
     const dealRows = Array.isArray(deals.deals) ? deals.deals as JsonObject[] : [];
+    const dailyPnlCurrencyInvalid = dealRows.some(deal => {
+      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
+      return typeof profit.currency === "string" && profit.currency !== "USD";
+    });
     const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
       ? conditions.commission_settings as JsonObject : {};
     const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
@@ -440,8 +445,10 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     if (settings.trade_mode !== "enabled") blockers.push("account_trading_disabled");
     if (settings.account_status !== "active") blockers.push("account_not_active");
     if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
+    if (!positionsValid) blockers.push("positions_schema_unrecognized");
     if (openPositions !== 0) blockers.push("open_positions_present");
     if (!Array.isArray(deals.deals)) blockers.push("daily_deals_schema_unrecognized");
+    if (dailyPnlCurrencyInvalid) blockers.push("daily_pnl_currency_not_usd");
     if (deals.next_cursor || deals.cursor) blockers.push("daily_deals_history_truncated");
     if (Math.max(0, -dailyNetPnlUsd) >= 150) blockers.push("daily_loss_limit_reached");
     if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled") blockers.push("xauusd_not_tradable");
