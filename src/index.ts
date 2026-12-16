@@ -420,6 +420,31 @@ async function checkHermesSafety(env: Env): Promise<Response> {
   }
 }
 
+async function reconcilePendingDemoOrders(env: Env): Promise<void> {
+  const pending = await env.DB.prepare(
+    "SELECT id, operation_id FROM xau_demo_orders WHERE status = 'PENDING' AND operation_id IS NOT NULL ORDER BY created_at ASC LIMIT 10"
+  ).all<{ id: string; operation_id: string }>();
+  for (const row of pending.results ?? []) {
+    try {
+      const operation = await getExnessOperationStatus(env, row.operation_id);
+      const state = String(operation.status ?? "pending");
+      if (state === "confirmed" || state === "rejected" || state === "failed") {
+        await env.DB.prepare(
+          "UPDATE xau_demo_orders SET status = ?, error_code = ?, error_message = ?, response_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+        ).bind(
+          state.toUpperCase(),
+          typeof operation.error_code === "number" ? operation.error_code : null,
+          typeof operation.error_message === "string" ? operation.error_message : null,
+          JSON.stringify(operation),
+          row.id
+        ).run();
+      }
+    } catch {
+      // Keep pending if status cannot be fetched; never submit a duplicate order.
+    }
+  }
+}
+
 async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<Response> {
 
     const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
