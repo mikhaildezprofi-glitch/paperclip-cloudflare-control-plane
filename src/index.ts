@@ -490,6 +490,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return handleExnessReadOnlyStatus(env);
   }
 
+  if (request.method === "GET" && url.pathname === "/api/trader/status") {
+    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
+    const approved = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals WHERE consensus = 1").first<{ total: number }>();
+    const latest = await env.DB.prepare("SELECT created_at, candle_time, side, confidence, status FROM xau_ai_signals ORDER BY created_at DESC LIMIT 1").first<{ created_at: string; candle_time: string; side: string; confidence: number; status: string }>();
+    return json({
+      mode: "PAPER_ONLY",
+      scheduler: "every_5_minutes",
+      order_execution_enabled: false,
+      signals_total: total?.total ?? 0,
+      consensus_signals: approved?.total ?? 0,
+      latest_signal: latest ?? null
+    });
+  }
+
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
   if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
