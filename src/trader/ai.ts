@@ -72,21 +72,46 @@ function parseReview(value: Record<string, unknown>): AiReview {
 }
 
 async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
+  const retryableStatuses = new Set([429, 500, 502, 503, 504]);
   let response: Response | null = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
-      }),
-      signal: AbortSignal.timeout(45000)
-    });
-    if (response.ok || response.status !== 503 || attempt === 1) break;
-    await response.body?.cancel();
-    await new Promise(resolve => setTimeout(resolve, 1000));
+  let networkFailed = false;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    networkFailed = false;
+    try {
+      response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
+        }),
+        signal: AbortSignal.timeout(45000)
+      });
+    } catch {
+      networkFailed = true;
+    }
+
+    const shouldRetry = attempt < 2 && (networkFailed || (response !== null && retryableStatuses.has(response.status)));
+    if (!shouldRetry) break;
+
+    let delayMs = attempt === 0 ? 1000 : 3000;
+    if (response) {
+      const retryAfter = response.headers.get("retry-after");
+      if (retryAfter) {
+        const seconds = Number(retryAfter);
+        const retryAt = Date.parse(retryAfter);
+        const requestedDelay = Number.isFinite(seconds) ? seconds * 1000 :
+          Number.isFinite(retryAt) ? retryAt - Date.now() : NaN;
+        if (Number.isFinite(requestedDelay)) delayMs = Math.max(250, Math.min(5000, requestedDelay));
+      }
+      await response.body?.cancel();
+      response = null;
+    }
+    await new Promise(resolve => setTimeout(resolve, delayMs));
   }
+
+  if (networkFailed) throw new Error("gemini_network_error");
   if (!response) throw new Error("gemini_no_response");
   const data: any = await response.json().catch(() => null);
   if (!response.ok) throw new Error("gemini_http_" + response.status);
