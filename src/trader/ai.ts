@@ -72,14 +72,14 @@ function parseReview(value: Record<string, unknown>): AiReview {
 }
 
 async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+      generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
     }),
-    signal: AbortSignal.timeout(25000)
+    signal: AbortSignal.timeout(45000)
   });
   const data: any = await response.json().catch(() => null);
   if (!response.ok) throw new Error("gemini_http_" + response.status);
@@ -144,5 +144,5 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
     review.side === idea.side &&
     idea.confidence >= 0.7 &&
     review.confidence >= 0.7;
-  return { idea, review, consensus, technical, models: { primary: "gemini-2.5-flash", reviewer: "openai/gpt-oss-20b" } };
+  return { idea, review, consensus, technical, models: { primary: "gemini-3.8-flash", reviewer: "openai/gpt-oss-20b" } };
 }

@@ -501,6 +501,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         : null,
       trading_full_permission_verified: data.trading_full_permission_verified === true,
       live_tick_verified: data.live_tick_verified === true,
+      live_tick_age_ms: data.live_tick_age_ms ?? null,
+      live_tick_spread_price: data.live_tick_spread_price ?? null,
       blockers: Array.isArray(data.blockers) ? data.blockers : ["preflight_failed"]
     };
     await env.CACHE.put("xau:demo-readiness", JSON.stringify(safe), { expirationTtl: 60 });
