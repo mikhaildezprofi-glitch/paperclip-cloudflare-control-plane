@@ -259,3 +259,110 @@ export async function handleExnessReadOnlyStatus(env: ExnessEnv): Promise<Respon
     }
   }, { status: isDemo && accountIdMatches ? 200 : 409 });
 }
+
+
+export async function handleExnessMarketCandles(env: ExnessEnv, requestUrl: URL): Promise<Response> {
+  const apiKey = env.EXNESS_API_KEY?.trim();
+  const privateKeyText = env.EXNESS_SECRET_KEY;
+  const accountId = env.EXNESS_ACCOUNT_ID?.trim();
+  const gatewayText = env.EXNESS_DISCOVERY_BASE_URL?.trim();
+  if (!apiKey || !privateKeyText || !accountId || !gatewayText) {
+    return Response.json({ connected: false, error: "exness_secrets_missing" }, { status: 503 });
+  }
+  if (!/^[1-9][0-9]{0,19}$/.test(accountId) || BigInt(accountId) > 18446744073709551615n) {
+    return Response.json({ connected: false, error: "invalid_account_id_format" }, { status: 503 });
+  }
+
+  const timeframe = requestUrl.searchParams.get("timeframe") ?? "M5";
+  const allowedTimeframes = new Set(["M1", "M5", "M15", "H1"]);
+  if (!allowedTimeframes.has(timeframe)) {
+    return Response.json({ error: "unsupported_timeframe", allowed: [...allowedTimeframes] }, { status: 400 });
+  }
+  const countText = requestUrl.searchParams.get("count") ?? "100";
+  if (!/^[0-9]{1,3}$/.test(countText)) {
+    return Response.json({ error: "invalid_candle_count" }, { status: 400 });
+  }
+  const count = Number(countText);
+  if (!Number.isInteger(count) || count < 20 || count > 200) {
+    return Response.json({ error: "candle_count_out_of_range", min: 20, max: 200 }, { status: 400 });
+  }
+
+  let gateway: string;
+  try {
+    gateway = safeHttpsUrl(gatewayText, ["api.exness.com", "api.exness-api.com"]).origin;
+  } catch {
+    return Response.json({ connected: false, error: "invalid_discovery_gateway" }, { status: 503 });
+  }
+
+  let signingKey: CryptoKey;
+  try {
+    signingKey = await importSigningKey(privateKeyText);
+  } catch {
+    return Response.json({ connected: false, error: "private_signing_key_format_invalid" }, { status: 503 });
+  }
+
+  const cacheKey = "exness:access-point:v1:" + accountId;
+  let accessPoint = await env.CACHE.get(cacheKey);
+  if (accessPoint) {
+    try { accessPoint = normalizeAccessPoint(accessPoint); } catch { accessPoint = null; }
+  }
+  if (!accessPoint) {
+    const discoveryPath = "/v1/trading/access-point?account_id=" + accountId;
+    try {
+      const discovery = await fetchSignedJson(gateway, discoveryPath, apiKey, signingKey);
+      accessPoint = normalizeAccessPoint(discovery.access_point);
+      if (discovery.account_id !== accountId) throw new Error("discovery_account_id_mismatch");
+      await env.CACHE.put(cacheKey, accessPoint, { expirationTtl: CACHE_TTL_SECONDS });
+    } catch (error) {
+      return publicError(error, "discovery");
+    }
+  }
+
+  try {
+    const instrumentsPath = "/v1/configuration/accounts/" + accountId + "/instruments";
+    const instrumentResponse = await fetchSignedJson(accessPoint, instrumentsPath, apiKey, signingKey);
+    const instruments = Array.isArray(instrumentResponse.instruments)
+      ? instrumentResponse.instruments.filter((item): item is string => typeof item === "string")
+      : [];
+    if (!instruments.includes("XAUUSD")) {
+      return Response.json({ connected: true, instrument: "XAUUSD", available: false, error: "instrument_not_available" }, { status: 409 });
+    }
+
+    const intervalMs: Record<string, number> = { M1: 60_000, M5: 300_000, M15: 900_000, H1: 3_600_000 };
+    const from = new Date(Date.now() - intervalMs[timeframe] * count).toISOString();
+    const query = new URLSearchParams({
+      instrument: "XAUUSD",
+      price_type: "both",
+      timeframe,
+      from,
+      count: String(count)
+    });
+    const candlesPath = "/v1/market-data/accounts/" + accountId + "/candles?" + query.toString();
+    const candleResponse = await fetchSignedJson(accessPoint, candlesPath, apiKey, signingKey);
+    const candles = Array.isArray(candleResponse.candles) ? candleResponse.candles : [];
+    if (candles.length === 0) {
+      return Response.json({
+        connected: true,
+        instrument: "XAUUSD",
+        timeframe,
+        available: true,
+        quote_status: "no_candles",
+        candles: []
+      }, { status: 200 });
+    }
+    return Response.json({
+      connected: true,
+      read_only: true,
+      instrument: "XAUUSD",
+      timeframe,
+      price_type: "both",
+      quote_status: "historical_candles",
+      live_tick_stream_enabled: false,
+      count: candles.length,
+      latest_candle: candles[candles.length - 1],
+      candles
+    }, { status: 200 });
+  } catch (error) {
+    return publicError(error, "account");
+  }
+}
