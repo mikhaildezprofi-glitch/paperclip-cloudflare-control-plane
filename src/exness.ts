@@ -322,6 +322,7 @@ export async function submitDemoXauPosition(
       comment: "Paperclip XAUUSD DEMO"
     };
     const acknowledgement = await signedPostJson(connection.accessPoint, path, connection.apiKey, connection.signingKey, body, idempotencyKey);
+    await env.CACHE.put("exness:xau:trading-full-permission-verified", "true", { expirationTtl: 86400 });
     const operationId = String(acknowledgement.operation_id ?? "");
     if (!/^[0-9]{1,20}$/.test(operationId) || acknowledgement.status !== "accepted") {
       return { status: "UNKNOWN", idempotencyKey, errorMessage: "invalid_trade_acknowledgement" };
@@ -767,7 +768,8 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
 
     // Read-only API calls cannot prove Trading Full permission. A fresh
     // executable tick is verified separately. Keep the order gate closed until Trading Full permission is proven by a safe demo-only order attempt.
-    blockers.push("trading_full_permission_not_verified");
+    const tradingFullPermissionVerified = (await env.CACHE.get("exness:xau:trading-full-permission-verified")) === "true";
+    if (!tradingFullPermissionVerified) blockers.push("trading_full_permission_not_verified");
 
     return Response.json({
       ready_for_demo_order: blockers.length === 0,
@@ -789,7 +791,7 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
         commission_amount: commissionValue.amount ?? null,
         commission_currency: commissionValue.currency ?? null
       },
-      trading_full_permission_verified: false,
+      trading_full_permission_verified: tradingFullPermissionVerified,
       live_tick_verified: liveTick !== null,
       live_tick_bid: liveTick?.bid ?? null,
       live_tick_timestamp: liveTick?.timestamp ?? null,
