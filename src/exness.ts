@@ -541,16 +541,16 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
     if (!positionsValid) blockers.push("positions_schema_unrecognized");
     if (openPositions !== 0) blockers.push("open_positions_present");
-    if (!Array.isArray(deals.deals)) blockers.push("daily_deals_schema_unrecognized");
+    if (dailyDealsSchemaInvalid) blockers.push("daily_deals_schema_unrecognized");
     if (dailyPnlCurrencyInvalid) blockers.push("daily_pnl_currency_not_usd");
-    if (deals.next_cursor || deals.cursor) blockers.push("daily_deals_history_truncated");
+    if (deals.next_cursor || deals.has_more === true) blockers.push("daily_deals_history_truncated");
     if (Math.max(0, -dailyNetPnlUsd) >= 150) blockers.push("daily_loss_limit_reached");
     if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled") blockers.push("xauusd_not_tradable");
     if (![conditions.volume_min, conditions.volume_max, conditions.volume_step, conditions.contract_size].every(value => Number.isFinite(Number(value)) && Number(value) > 0)) blockers.push("xauusd_volume_rules_invalid");
     if (commissionValue.currency && commissionValue.currency !== "USD") blockers.push("commission_currency_not_usd");
 
-    // Read-only API calls cannot prove Trading Full permission or provide a fresh
-    // executable tick. Keep the order gate closed until both are verified.
+    // Read-only API calls cannot prove Trading Full permission. A fresh
+    // executable tick is verified separately. Keep the order gate closed until Trading Full permission is proven by a safe demo-only order attempt.
     blockers.push("trading_full_permission_not_verified");
 
     return Response.json({
