@@ -480,8 +480,6 @@ async function handleXauAnalysis(env: Env): Promise<Response> {
       models: analysis.models,
       status
     }, 201);
-  }
-
 }
 
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
