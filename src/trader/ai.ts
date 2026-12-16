@@ -93,7 +93,7 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
     method: "POST",
     headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
     body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       temperature: 0.1,
       response_format: { type: "json_object" },
       messages: [{ role: "user", content: prompt }]
@@ -144,5 +144,5 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
     review.side === idea.side &&
     idea.confidence >= 0.7 &&
     review.confidence >= 0.7;
-  return { idea, review, consensus, technical, models: { primary: "gemini-2.5-flash", reviewer: "llama-3.3-70b-versatile" } };
+  return { idea, review, consensus, technical, models: { primary: "gemini-2.5-flash", reviewer: "openai/gpt-oss-120b" } };
 }
