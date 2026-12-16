@@ -1180,7 +1180,7 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Keep XAUUSD analysis independent of Hermes latency. A slow coordinator
     // must not delay or skip the five-minute market-analysis cycle.
-    if (new Date().getUTCMinutes() % 5 === 0) {
+    if (new Date(_controller.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil((async () => {
         try {
           await reconcilePendingDemoOrders(env);
