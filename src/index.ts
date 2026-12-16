@@ -691,6 +691,21 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
 
+  if (request.method === "GET" && url.pathname === "/api/trader/demo-orders") {
+    const result = await env.DB.prepare(
+      "SELECT id, signal_id, operation_id, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, error_code, error_message, created_at, updated_at FROM xau_demo_orders ORDER BY created_at DESC LIMIT 50"
+    ).all();
+    return json({ demo_orders: result.results ?? [] });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/signals") {
+    const result = await env.DB.prepare(
+      "SELECT id, instrument, timeframe, candle_time, created_at, side, confidence, entry_price, stop_loss_price, take_profit_price, consensus, status, outcome_json FROM xau_ai_signals ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
+    return json({ mode: env.XAU_DEMO_TRADING_ENABLED === "true" ? "DEMO_AUTO" : "PAPER_ONLY", total: total?.total ?? 0, signals: result.results ?? [] });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/trader/market-data") {
     return handleExnessMarketCandles(env, url);
   }
