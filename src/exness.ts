@@ -315,10 +315,11 @@ export async function submitDemoXauPosition(
     }
 
     const path = "/v1/trading/accounts/" + connection.accountId + "/positions";
+    const volumeDecimals = Math.max(0, (String(step).split(".")[1] ?? "").length);
     const body: JsonObject = {
       instrument: "XAUUSD",
       side: input.side === "BUY" ? "buy" : "sell",
-      volume: input.volumeLots.toFixed(2),
+      volume: input.volumeLots.toFixed(volumeDecimals),
       stop_loss_price: stop.toFixed(digits),
       take_profit_price: target.toFixed(digits),
       comment: "Paperclip XAUUSD DEMO"
