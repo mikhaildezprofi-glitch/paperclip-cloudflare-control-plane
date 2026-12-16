@@ -239,7 +239,7 @@ export interface DemoXauOrderInput {
 }
 
 export interface DemoXauOrderResult {
-  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
+  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_DAILY_LOSS" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
     "BLOCKED_POSITION" | "BLOCKED_INSTRUMENT" | "BLOCKED_PRICE" | "BLOCKED_PERMISSION" |
     "PENDING" | "CONFIRMED" | "REJECTED" | "FAILED" | "UNKNOWN";
   operationId?: string;
@@ -265,9 +265,11 @@ export async function submitDemoXauPosition(
   const tickAge = Date.now() - tickTime;
   if (!Number.isFinite(tickTime) || tickAge < -1000 || tickAge > 3000 ||
       !Number.isFinite(input.liveBid) || !Number.isFinite(input.liveAsk) ||
-      input.liveBid <= 0 || input.liveAsk < input.liveBid || input.liveAsk - input.liveBid > 0.3 ||
-      input.dailyNetPnlUsd <= -150) {
+      input.liveBid <= 0 || input.liveAsk < input.liveBid || input.liveAsk - input.liveBid > 0.3) {
     return { status: "BLOCKED_STALE_TICK", idempotencyKey };
+  }
+  if (!Number.isFinite(input.dailyNetPnlUsd) || input.dailyNetPnlUsd <= -150) {
+    return { status: "BLOCKED_DAILY_LOSS", idempotencyKey };
   }
 
   try {
