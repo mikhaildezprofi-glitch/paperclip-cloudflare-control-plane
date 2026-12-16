@@ -72,15 +72,22 @@ function parseReview(value: Record<string, unknown>): AiReview {
 }
 
 async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
-    }),
-    signal: AbortSignal.timeout(45000)
-  });
+  let response: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
+      }),
+      signal: AbortSignal.timeout(45000)
+    });
+    if (response.ok || response.status !== 503 || attempt === 1) break;
+    await response.body?.cancel();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  if (!response) throw new Error("gemini_no_response");
   const data: any = await response.json().catch(() => null);
   if (!response.ok) throw new Error("gemini_http_" + response.status);
   const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("");
