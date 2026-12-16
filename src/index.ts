@@ -1002,17 +1002,10 @@ async function processHermesCoordinator(env: Env): Promise<boolean> {
 
 export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil((async () => {
-      try {
-        await processHermesCoordinator(env);
-      } catch {
-        // A failed coordinator tick must not prevent queue recovery and dispatch.
-        // Its run lease expires and can be reclaimed by a later Cron invocation.
-      }
-
-      // Generate one dual-model XAUUSD paper signal every five minutes.
-      // This never submits broker orders.
-      if (new Date().getUTCMinutes() % 5 === 0) {
+    // Keep XAUUSD analysis independent of Hermes latency. A slow coordinator
+    // must not delay or skip the five-minute market-analysis cycle.
+    if (new Date().getUTCMinutes() % 5 === 0) {
+      ctx.waitUntil((async () => {
         try {
           const response = await handleXauAnalysis(env);
           const result = await response.clone().json().catch(() => ({})) as Record<string, unknown>;
@@ -1030,10 +1023,15 @@ export default {
             reason: error instanceof Error ? error.message.slice(0, 120) : "unknown_error"
           }), { expirationTtl: 86400 });
         }
-      }
+      })());
+    }
 
-      // dispatchQueuedTasks runs recovery first, then checks Hermes readiness
-      // before leasing any root task. Worker subtasks remain independent.
+    ctx.waitUntil((async () => {
+      try {
+        await processHermesCoordinator(env);
+      } catch {
+        // A failed coordinator tick must not prevent queue recovery and dispatch.
+      }
       await dispatchQueuedTasks(env);
     })());
   },
