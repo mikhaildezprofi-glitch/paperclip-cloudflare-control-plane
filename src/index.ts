@@ -1,4 +1,6 @@
 import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "./exness";
+import { analyzeXauUsdWithAi } from "./trader/ai";
+import type { Candle } from "./trader/analysis";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -23,6 +25,8 @@ export interface Env {
   EXNESS_SECRET_KEY?: string;
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
+  GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -428,6 +432,76 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
   if (url.pathname === "/api/trader/market-data") {
     return json({ error: "method_not_allowed" }, 405);
+  }
+
+
+  if (request.method === "POST" && url.pathname === "/api/trader/analyze") {
+    const marketResponse = await handleExnessMarketCandles(env, new URL("/api/trader/market-data?timeframe=M5&count=100", url.origin));
+    if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
+    const market = await marketResponse.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
+    if (!Array.isArray(market.candles) || market.candles.length < 60) {
+      return json({ error: "insufficient_market_data", candle_count: Array.isArray(market.candles) ? market.candles.length : 0 }, 409);
+    }
+    const normalized: Candle[] = [];
+    for (const raw of market.candles) {
+      if (!raw || typeof raw !== "object") continue;
+      const c = raw as Record<string, unknown>;
+      const bid = c.bid && typeof c.bid === "object" ? c.bid as Record<string, unknown> : null;
+      const ask = c.ask && typeof c.ask === "object" ? c.ask as Record<string, unknown> : null;
+      const source = bid && ask
+        ? {
+            open: (Number(bid.open) + Number(ask.open)) / 2,
+            high: (Number(bid.high) + Number(ask.high)) / 2,
+            low: (Number(bid.low) + Number(ask.low)) / 2,
+            close: (Number(bid.close) + Number(ask.close)) / 2
+          }
+        : c;
+      const candle: Candle = {
+        time: String(c.time ?? ""),
+        open: Number(source.open),
+        high: Number(source.high),
+        low: Number(source.low),
+        close: Number(source.close)
+      };
+      if (Number.isFinite(Date.parse(candle.time)) &&
+          [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
+    }
+    if (normalized.length < 60) return json({ error: "candle_schema_unrecognized" }, 502);
+    const latestTime = Date.parse(normalized[normalized.length - 1].time);
+    if (!Number.isFinite(latestTime) || Date.now() - latestTime > 10 * 60 * 1000 || latestTime > Date.now() + 60_000) {
+      return json({ error: "market_data_stale", latest_candle_time: normalized[normalized.length - 1].time }, 409);
+    }
+    const analysis = await analyzeXauUsdWithAi(env, normalized);
+    const id = makeId();
+    const idea = analysis.idea;
+    const status = analysis.consensus ? "PAPER_PENDING" : "REJECTED";
+    await env.DB.prepare(
+      "INSERT INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(
+      id, normalized[normalized.length - 1].time, idea.side, idea.confidence,
+      idea.entryPrice, idea.stopLossPrice, idea.takeProfitPrice,
+      JSON.stringify({ ...idea, technical: analysis.technical, models: analysis.models }),
+      JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
+    ).run();
+    return json({
+      signal_id: id,
+      mode: "PAPER_ONLY",
+      order_execution_enabled: false,
+      consensus: analysis.consensus,
+      signal: idea,
+      independent_review: analysis.review,
+      technical: analysis.technical,
+      models: analysis.models,
+      status
+    }, 201);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/signals") {
+    const result = await env.DB.prepare(
+      "SELECT id, instrument, timeframe, candle_time, created_at, side, confidence, entry_price, stop_loss_price, take_profit_price, consensus, status, outcome_json FROM xau_ai_signals ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    const total = await env.DB.prepare("SELECT COUNT(*) AS total FROM xau_ai_signals").first<{ total: number }>();
+    return json({ mode: "PAPER_ONLY", total: total?.total ?? 0, signals: result.results ?? [] });
   }
 
   if (request.method === "GET" && url.pathname === "/api/hermes/preflight") {
