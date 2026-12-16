@@ -383,7 +383,7 @@ async function readLatestXauTick(
 ): Promise<XauLiveTick> {
   const path = "/v1/server-events/accounts/" + accountId + "/ws/ticks";
   const socketUrl = new URL(path, accessPoint);
-  socketUrl.protocol = "wss:";
+  socketUrl.protocol = "https:";
   const headers = await signedGetHeaders(apiKey, signingKey, path);
   headers.set("Upgrade", "websocket");
   const handshake = await fetch(socketUrl.toString(), {
