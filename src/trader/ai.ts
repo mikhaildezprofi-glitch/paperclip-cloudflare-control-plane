@@ -27,7 +27,7 @@ const PRIMARY_MODEL = "@cf/zai-org/glm-4.7-flash";
 const DAILY_NEURON_BUDGET = 8_000;
 const INPUT_NEURONS_PER_MILLION = 5_500;
 const OUTPUT_NEURONS_PER_MILLION = 36_400;
-const MAX_COMPLETION_TOKENS = 192;
+const MAX_COMPLETION_TOKENS = 128;
 const MAX_PROMPT_CHARS = 20_000;
 
 function extractJson(text: string): Record<string, unknown> {
