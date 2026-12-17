@@ -447,46 +447,77 @@ async function reconcilePendingDemoOrders(env: Env): Promise<void> {
 }
 
 async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<Response> {
-
-    const marketResponse = await handleExnessMarketCandles(env, new URL("https://paperclip.internal/api/trader/market-data?timeframe=M5&count=100"));
-    if (!marketResponse.ok) return json({ error: "market_data_unavailable", upstream_status: marketResponse.status }, 502);
-    const market = await marketResponse.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
-    if (!Array.isArray(market.candles) || market.candles.length < 60) {
-      return json({ error: "insufficient_market_data", candle_count: Array.isArray(market.candles) ? market.candles.length : 0 }, 409);
+    const timeframes = [
+      { timeframe: "M5", count: 100, maxAgeMs: 10 * 60 * 1000 },
+      { timeframe: "M15", count: 100, maxAgeMs: 20 * 60 * 1000 },
+      { timeframe: "H1", count: 100, maxAgeMs: 70 * 60 * 1000 }
+    ] as const;
+    const marketResponses = await Promise.all(timeframes.map(({ timeframe, count }) =>
+      handleExnessMarketCandles(env, new URL(`https://paperclip.internal/api/trader/market-data?timeframe=${timeframe}&count=${count}`))
+    ));
+    const normalizedByTimeframe: Record<"M5" | "M15" | "H1", Candle[]> = { M5: [], M15: [], H1: [] };
+    for (let index = 0; index < timeframes.length; index += 1) {
+      const config = timeframes[index];
+      const response = marketResponses[index];
+      if (!response.ok) return json({
+        error: "market_data_unavailable",
+        timeframe: config.timeframe,
+        upstream_status: response.status
+      }, 502);
+      const market = await response.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
+      if (!Array.isArray(market.candles) || market.candles.length < 60) {
+        return json({
+          error: "insufficient_market_data",
+          timeframe: config.timeframe,
+          candle_count: Array.isArray(market.candles) ? market.candles.length : 0
+        }, 409);
+      }
+      const normalized: Candle[] = [];
+      for (const raw of market.candles) {
+        if (!raw || typeof raw !== "object") continue;
+        const c = raw as Record<string, unknown>;
+        const bid = c.bid && typeof c.bid === "object" ? c.bid as Record<string, unknown> : null;
+        const ask = c.ask && typeof c.ask === "object" ? c.ask as Record<string, unknown> : null;
+        const source = bid && ask
+          ? {
+              open: (Number(bid.open) + Number(ask.open)) / 2,
+              high: (Number(bid.high) + Number(ask.high)) / 2,
+              low: (Number(bid.low) + Number(ask.low)) / 2,
+              close: (Number(bid.close) + Number(ask.close)) / 2
+            }
+          : c;
+        const candle: Candle = {
+          time: String(c.time ?? ""),
+          open: Number(source.open),
+          high: Number(source.high),
+          low: Number(source.low),
+          close: Number(source.close)
+        };
+        if (Number.isFinite(Date.parse(candle.time)) &&
+            [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
+      }
+      if (normalized.length < 60) return json({
+        error: "candle_schema_unrecognized",
+        timeframe: config.timeframe
+      }, 502);
+      const latestTime = Date.parse(normalized[normalized.length - 1].time);
+      if (!Number.isFinite(latestTime) || Date.now() - latestTime > config.maxAgeMs || latestTime > Date.now() + 60_000) {
+        return json({
+          error: "market_data_stale",
+          timeframe: config.timeframe,
+          latest_candle_time: normalized[normalized.length - 1].time
+        }, 409);
+      }
+      normalizedByTimeframe[config.timeframe] = normalized;
     }
-    const normalized: Candle[] = [];
-    for (const raw of market.candles) {
-      if (!raw || typeof raw !== "object") continue;
-      const c = raw as Record<string, unknown>;
-      const bid = c.bid && typeof c.bid === "object" ? c.bid as Record<string, unknown> : null;
-      const ask = c.ask && typeof c.ask === "object" ? c.ask as Record<string, unknown> : null;
-      const source = bid && ask
-        ? {
-            open: (Number(bid.open) + Number(ask.open)) / 2,
-            high: (Number(bid.high) + Number(ask.high)) / 2,
-            low: (Number(bid.low) + Number(ask.low)) / 2,
-            close: (Number(bid.close) + Number(ask.close)) / 2
-          }
-        : c;
-      const candle: Candle = {
-        time: String(c.time ?? ""),
-        open: Number(source.open),
-        high: Number(source.high),
-        low: Number(source.low),
-        close: Number(source.close)
-      };
-      if (Number.isFinite(Date.parse(candle.time)) &&
-          [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
-    }
-    if (normalized.length < 60) return json({ error: "candle_schema_unrecognized" }, 502);
-    const latestTime = Date.parse(normalized[normalized.length - 1].time);
-    if (!Number.isFinite(latestTime) || Date.now() - latestTime > 10 * 60 * 1000 || latestTime > Date.now() + 60_000) {
-      return json({ error: "market_data_stale", latest_candle_time: normalized[normalized.length - 1].time }, 409);
-    }
+    const normalized = normalizedByTimeframe.M5;
     const candleTime = normalized[normalized.length - 1].time;
     const existing = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
     if (existing) return json({ signal_id: existing.id, already_processed: true, status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
-    const analysis = await analyzeXauUsdWithAi(env, normalized);
+    const analysis = await analyzeXauUsdWithAi(env, normalized, {
+      M15: normalizedByTimeframe.M15,
+      H1: normalizedByTimeframe.H1
+    });
     const idea = analysis.idea;
     let riskAssessment: RiskAssessment | null = null;
     let storedEntry = idea.entryPrice;
@@ -558,7 +589,16 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     ).bind(
       id, normalized[normalized.length - 1].time, storedIdea.side, storedIdea.confidence,
       storedIdea.entryPrice, storedIdea.stopLossPrice, storedIdea.takeProfitPrice,
-      JSON.stringify({ ...storedIdea, technical: analysis.technical, models: analysis.models, risk_assessment: riskAssessment, risk_context: riskContext }),
+      JSON.stringify({
+        ...storedIdea,
+        technical: analysis.technical,
+        technical_by_timeframe: analysis.technicalByTimeframe,
+        timeframe_alignment: analysis.timeframeAlignment,
+        timeframe_roles: { H1: "direction_filter", M15: "setup_confirmation", M5: "entry_timing" },
+        models: analysis.models,
+        risk_assessment: riskAssessment,
+        risk_context: riskContext
+      }),
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
     if ((signalInsert.meta.changes ?? 0) === 0) {
