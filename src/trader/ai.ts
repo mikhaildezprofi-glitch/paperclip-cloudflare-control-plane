@@ -81,8 +81,8 @@ function parseReview(value: Record<string, unknown>): AiReview {
 
 function estimateNeuronReservation(prompt: string): number {
   if (prompt.length > MAX_PROMPT_CHARS) throw new Error("workers_ai_prompt_too_large");
-  // Two characters per input token is a deliberately conservative estimate for this compact OHLC payload.
-  const estimatedInputTokens = Math.ceil(prompt.length / 2);
+  // Reserve one token per character because the prompt mixes Russian prose, JSON keys, and numeric OHLC data.
+  const estimatedInputTokens = prompt.length;
   return Math.ceil(
     (estimatedInputTokens * INPUT_NEURONS_PER_MILLION +
       MAX_COMPLETION_TOKENS * OUTPUT_NEURONS_PER_MILLION) / 1_000_000
@@ -129,7 +129,14 @@ async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
       temperature: 0.1,
       max_completion_tokens: MAX_COMPLETION_TOKENS
     } as never);
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\\b3036\\b|account limited|daily free allocation/i.test(message)) {
+      throw new Error("workers_ai_account_free_quota_exhausted");
+    }
+    if (/\\b3040\\b|out of capacity/i.test(message)) {
+      throw new Error("workers_ai_capacity_unavailable");
+    }
     throw new Error("workers_ai_inference_failed");
   }
 
