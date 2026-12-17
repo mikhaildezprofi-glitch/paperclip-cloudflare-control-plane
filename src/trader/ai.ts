@@ -219,32 +219,55 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
   return text;
 }
 
-export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): Promise<{
+export interface MultiTimeframeCandles {
+  M15: Candle[];
+  H1: Candle[];
+}
+
+export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], higherTimeframes: MultiTimeframeCandles): Promise<{
   idea: AiTradeIdea;
   review: AiReview;
   consensus: boolean;
   technical: ReturnType<typeof buildTechnicalSnapshot>;
+  technicalByTimeframe: {
+    M5: ReturnType<typeof buildTechnicalSnapshot>;
+    M15: ReturnType<typeof buildTechnicalSnapshot>;
+    H1: ReturnType<typeof buildTechnicalSnapshot>;
+  };
+  timeframeAlignment: { aligned: boolean; h1: string; m15: string; required: string };
   models: { primary: string; reviewer: string };
 }> {
   if (!env.AI) throw new Error("workers_ai_binding_missing");
   if (!env.DB || !env.GROQ_API_KEY) throw new Error("ai_secrets_missing");
-  if (candles.length < 60) throw new Error("insufficient_candle_history");
+  if (candles.length < 60 || higherTimeframes.M15.length < 60 || higherTimeframes.H1.length < 60) {
+    throw new Error("insufficient_multi_timeframe_history");
+  }
   const technical = buildTechnicalSnapshot(candles);
-  if (technical.candleCount < 60 || technical.atr14 === null) throw new Error("invalid_candle_history");
+  const technicalM15 = buildTechnicalSnapshot(higherTimeframes.M15);
+  const technicalH1 = buildTechnicalSnapshot(higherTimeframes.H1);
+  if ([technical, technicalM15, technicalH1].some(snapshot => snapshot.candleCount < 60 || snapshot.atr14 === null)) {
+    throw new Error("invalid_multi_timeframe_history");
+  }
 
+  const technicalByTimeframe = { M5: technical, M15: technicalM15, H1: technicalH1 };
   const context = JSON.stringify({
     instrument: "XAUUSD",
-    timeframe: "M5",
-    // Compact 35 recent M5 bars keep the conservative one-character/one-token
-    // Neuron reservation low enough for the five-minute schedule.
-    ohlc_m5: candles.slice(-35).map(c => [
+    timeframe_roles: { H1: "direction_filter", M15: "setup_confirmation", M5: "entry_timing" },
+    technical_by_timeframe: technicalByTimeframe,
+    // Keep OHLC context compact to stay inside the free Workers AI neuron budget.
+    ohlc_m5: candles.slice(-25).map(c => [
       Math.floor(Date.parse(c.time) / 60_000),
       c.open,
       c.high,
       c.low,
       c.close
     ]),
-    technical,
+    ohlc_m15: higherTimeframes.M15.slice(-10).map(c => [
+      Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
+    ]),
+    ohlc_h1: higherTimeframes.H1.slice(-10).map(c => [
+      Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
+    ]),
     constraints: {
       account_currency: "USD",
       account_mode: "DEMO_ONLY",
@@ -255,16 +278,27 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
       no_trade_if_uncertain: true
     }
   });
-  const primaryPrompt = `Ты аналитик XAUUSD. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. Контртрендовая сделка допустима только после подтверждённого разворота последними свечами; один лишь RSI overbought/oversold не является подтверждением. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); если он ниже 1.5, верни HOLD, TP искусственно не растягивай. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. OHLC в ohlc_m5 представлены массивами [unix_minute, open, high, low, close], от старых к новым. Технические индикаторы рассчитаны по полной доступной истории. Данные: ${context}`;
+  const primaryPrompt = `Ты аналитик XAUUSD в трёхуровневой системе. H1 определяет основное направление, M15 подтверждает торговую ситуацию, M5 выбирает момент входа. Для BUY требуй bullish тренд H1 и M15; для SELL требуй bearish тренд H1 и M15. Если H1 и M15 не согласованы, верни HOLD. Не открывай сделку против H1/M15 тренда на основании одного RSI. Используй M5 только для точного входа после подтверждения старшими ТФ. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. Контртрендовая сделка допустима только после подтверждённого разворота последними свечами; один лишь RSI overbought/oversold не является подтверждением. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); если он ниже 1.5, верни HOLD, TP искусственно не растягивай. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. OHLC в ohlc_m5 представлены массивами [unix_minute, open, high, low, close], от старых к новым. Технические индикаторы рассчитаны по полной доступной истории. Данные: ${context}`;
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
 
-  const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
+  const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD в трёхуровневой схеме H1 → M15 → M5. Проверь, что H1 задаёт направление, M15 подтверждает сетап, а M5 даёт точку входа. BUY разрешён только при bullish H1 и M15; SELL только при bearish H1 и M15. При конфликте старших таймфреймов отклоняй сигнал. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
   const review = parseReview(extractJson(await groqGenerate(env.GROQ_API_KEY, reviewPrompt)));
+  const requiredTrend = idea.side === "BUY" ? "bullish" : idea.side === "SELL" ? "bearish" : "neutral";
+  const timeframeAlignment = {
+    aligned: idea.side !== "HOLD" && technicalH1.trend === requiredTrend && technicalM15.trend === requiredTrend,
+    h1: technicalH1.trend,
+    m15: technicalM15.trend,
+    required: requiredTrend
+  };
   const consensus = idea.side !== "HOLD" &&
+    timeframeAlignment.aligned &&
     review.approved &&
     review.side === idea.side &&
     idea.confidence >= 0.7 &&
     review.confidence >= 0.7;
-  return { idea, review, consensus, technical, models: { primary: PRIMARY_MODEL, reviewer: "openai/gpt-oss-20b" } };
+  return {
+    idea, review, consensus, technical, technicalByTimeframe, timeframeAlignment,
+    models: { primary: PRIMARY_MODEL, reviewer: "openai/gpt-oss-20b" }
+  };
 }
