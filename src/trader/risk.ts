@@ -109,7 +109,8 @@ export function isDemoPreflightReady(ready: unknown, blockers: unknown): boolean
   return ready === true && Array.isArray(blockers) && blockers.length === 0;
 }
 
-/** The controlled verification window permits at most one broker submission attempt. */
-export function canStartOneShotDemoOrder(attemptCount: unknown): boolean {
-  return Number.isInteger(attemptCount) && Number(attemptCount) === 0;
+/** Permit a bounded batch of DEMO broker attempts; never allow an unbounded test loop. */
+export function canStartDemoOrderBatch(attemptCount: unknown, maxAttempts = 10): boolean {
+  return Number.isInteger(attemptCount) && Number.isInteger(maxAttempts) &&
+    Number(attemptCount) >= 0 && Number(maxAttempts) > 0 && Number(attemptCount) < Number(maxAttempts);
 }
