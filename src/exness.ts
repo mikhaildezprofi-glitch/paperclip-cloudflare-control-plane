@@ -781,18 +781,6 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     const positions = positionsValid ? snapshot.positions as JsonObject[] : [];
     const dealsItemsValid = Array.isArray(deals.items);
     const dealRows = dealsItemsValid ? deals.items as JsonObject[] : [];
-    const dailyPnlCurrencyInvalid = dealRows.some(item => {
-      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
-      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
-      return typeof profit.currency === "string" && profit.currency !== "USD";
-    });
-    const dailyDealsSchemaInvalid = !dealsItemsValid || dealRows.some(item => {
-      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
-      if (typeof deal.type !== "string") return true;
-      if (deal.type === "balance") return false;
-      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
-      return !Number.isFinite(Number(profit.amount)) || profit.currency !== "USD";
-    });
     const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
       ? conditions.commission_settings as JsonObject : {};
     const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
