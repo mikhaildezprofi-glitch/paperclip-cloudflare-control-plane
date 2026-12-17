@@ -16,11 +16,11 @@ function base64Url(bytes: Uint8Array): string {
 
 async function makeSigningKey() {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey) as ArrayBuffer);
   const binary = Array.from(pkcs8, byte => String.fromCharCode(byte)).join("");
   return {
     pem: "-----BEGIN PRIVATE KEY-----\n" + btoa(binary) + "\n-----END PRIVATE KEY-----",
-    publicKey: new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))
+    publicKey: new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer)
   };
 }
 
