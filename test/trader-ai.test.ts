@@ -187,7 +187,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_daily_budget_exhausted");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_daily_budget_exhausted");
 
     expect(AI.run).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -200,7 +200,7 @@ describe("Cloudflare Workers AI primary model", () => {
     await expect(analyzeXauUsdWithAi({
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_binding_missing");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_binding_missing");
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -214,7 +214,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_empty_response");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_empty_response");
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -248,7 +248,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("groq_http_429");
+    }, candles, higherTimeframes)).rejects.toThrow("groq_http_429");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -269,7 +269,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("groq_http_400_json_validate_failed_invalid_request_error_response_format");
+    }, candles, higherTimeframes)).rejects.toThrow("groq_http_400_json_validate_failed_invalid_request_error_response_format");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -288,7 +288,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_budget_unavailable");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_budget_unavailable");
 
     expect(AI.run).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -303,7 +303,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
 
     expect(AI.run).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
