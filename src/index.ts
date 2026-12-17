@@ -2,7 +2,7 @@ import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarket
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
-import { assessXauUsdRisk, canStartDemoOrderBatch, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
+import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -610,16 +610,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
         riskAssessment?.allowed && riskContext && (storedIdea.side === "BUY" || storedIdea.side === "SELL") &&
         typeof riskAssessment.volumeLots === "number") {
-      const priorAttempts = await env.DB.prepare(
-        `SELECT COUNT(*) AS total FROM xau_demo_orders
-         WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
-            OR operation_id IS NOT NULL
-            OR error_code IS NOT NULL
-            OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')`
-      ).first<{ total: number }>();
-      if (!canStartDemoOrderBatch(Number(priorAttempts?.total ?? -1), 10)) {
-        demoOrder = { status: "BLOCKED_DEMO_BATCH_LIMIT", max_demo_order_attempts: 10 };
-      } else {
+      {
         const unresolved = await env.DB.prepare(
           "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
         ).first<{ id: string; status: string }>();
@@ -641,14 +632,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
         const inserted = await env.DB.prepare(
           `INSERT OR IGNORE INTO xau_demo_orders
            (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json)
-           SELECT ?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?
-           WHERE (
-             SELECT COUNT(*) FROM xau_demo_orders
-             WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
-                OR operation_id IS NOT NULL
-                OR error_code IS NOT NULL
-                OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')
-           ) < 10`
+           VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?)`
         ).bind(
           orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
           Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice), JSON.stringify(requestRecord)
@@ -677,7 +661,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           const existing = await env.DB.prepare("SELECT status, operation_id FROM xau_demo_orders WHERE signal_id = ? LIMIT 1").bind(id).first<{ status: string; operation_id: string | null }>();
           demoOrder = existing
             ? { status: existing.status, operation_id: existing.operation_id }
-            : { status: "BLOCKED_DEMO_BATCH_LIMIT", max_demo_order_attempts: 10 };
+            : { status: "BLOCKED_DUPLICATE_OR_RESERVATION_CONFLICT" };
         }
         }
       }
