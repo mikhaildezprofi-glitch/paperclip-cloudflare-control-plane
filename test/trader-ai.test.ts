@@ -14,6 +14,7 @@ const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
   low: 3999 + i * 0.1,
   close: 4000.5 + i * 0.1
 }));
+const higherTimeframes = { M15: candles, H1: candles };
 
 const idea = {
   side: "HOLD",
@@ -69,17 +70,19 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles);
+    }, candles, higherTimeframes);
 
     expect(AI.run).toHaveBeenCalledTimes(1);
     const primaryRequest = AI.run.mock.calls[0][1] as { messages: Array<{ content: string }> };
     expect(primaryRequest.messages[1].content).toContain("один лишь RSI overbought/oversold не является подтверждением");
+    expect(primaryRequest.messages[1].content).toContain("H1 определяет основное направление");
+    expect(primaryRequest.messages[1].content).toContain("M15 подтверждает торговую ситуацию");
     expect(primaryRequest.messages[1].content).toContain("ниже 1.5, верни HOLD");
     expect(AI.run).toHaveBeenCalledWith("@cf/zai-org/glm-4.7-flash", expect.objectContaining({
       response_format: { type: "json_object" },
       chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
       temperature: 0.1,
-      max_completion_tokens: 256
+      max_completion_tokens: 128
     }));
     expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
     const reservedNeurons = bind.mock.calls[0][1] as number;
@@ -94,8 +97,40 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
+    expect(result.timeframeAlignment).toMatchObject({ aligned: false, h1: "bullish", m15: "bullish", required: "neutral" });
     expect(result.models.primary).toBe("@cf/zai-org/glm-4.7-flash");
     expect(result.models.reviewer).toBe("openai/gpt-oss-20b");
+  });
+
+  it("blocks a BUY signal when H1 and M15 do not both confirm bullish direction", async () => {
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "M5 pullback entry", invalidation: "Close below support"
+    };
+    const approvedReview = {
+      approved: true, side: "BUY", confidence: 0.9, rationale: "Setup approved"
+    };
+    const bearishH1: Candle[] = Array.from({ length: 80 }, (_, i) => ({
+      time: new Date(Date.UTC(2026, 11, 15, i)).toISOString(),
+      open: 4100 - i * 0.1, high: 4101 - i * 0.1,
+      low: 4099 - i * 0.1, close: 4100.5 - i * 0.1
+    }));
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
+    const { db } = makeDb();
+    stubGroq(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(approvedReview) } }]
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles, { M15: candles, H1: bearishH1 });
+
+    expect(result.idea.side).toBe("BUY");
+    expect(result.timeframeAlignment).toMatchObject({
+      aligned: false, h1: "bearish", m15: "bullish", required: "bullish"
+    });
+    expect(result.consensus).toBe(false);
   });
 
   it("converts malformed SELL levels into a safe HOLD instead of failing the scheduler cycle", async () => {
@@ -110,7 +145,7 @@ describe("Cloudflare Workers AI primary model", () => {
 
     const result = await analyzeXauUsdWithAi({
       AI, DB: db, GROQ_API_KEY: "test-groq-key"
-    }, candles);
+    }, candles, higherTimeframes);
 
     expect(result.idea).toMatchObject({
       side: "HOLD", confidence: 0, entryPrice: null,
@@ -133,7 +168,7 @@ describe("Cloudflare Workers AI primary model", () => {
 
     const result = await analyzeXauUsdWithAi({
       AI, DB: db, GROQ_API_KEY: "test-groq-key"
-    }, candles);
+    }, candles, higherTimeframes);
 
     expect(result.idea.side).toBe("HOLD");
     expect(result.idea.entryPrice).toBeNull();
@@ -152,7 +187,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_daily_budget_exhausted");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_daily_budget_exhausted");
 
     expect(AI.run).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -165,7 +200,7 @@ describe("Cloudflare Workers AI primary model", () => {
     await expect(analyzeXauUsdWithAi({
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_binding_missing");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_binding_missing");
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -179,7 +214,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_empty_response");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_empty_response");
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -194,7 +229,7 @@ describe("Cloudflare Workers AI primary model", () => {
 
     const result = await analyzeXauUsdWithAi({
       AI, DB: db, GROQ_API_KEY: "test-groq-key"
-    }, candles);
+    }, candles, higherTimeframes);
 
     expect(AI.run).toHaveBeenCalledTimes(2);
     expect(AI.run.mock.calls[1][1].messages[1].content).toContain("ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ JSON");
@@ -213,7 +248,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("groq_http_429");
+    }, candles, higherTimeframes)).rejects.toThrow("groq_http_429");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -234,7 +269,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("groq_http_400_json_validate_failed_invalid_request_error_response_format");
+    }, candles, higherTimeframes)).rejects.toThrow("groq_http_400_json_validate_failed_invalid_request_error_response_format");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -253,7 +288,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_budget_unavailable");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_budget_unavailable");
 
     expect(AI.run).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -268,7 +303,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
+    }, candles, higherTimeframes)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
 
     expect(AI.run).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
