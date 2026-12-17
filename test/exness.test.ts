@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleExnessMarketCandles, handleExnessReadOnlyStatus } from "../src/exness";
+import { handleExnessMarketCandles, handleExnessReadOnlyStatus, isExnessTradingFullAccessConfirmed } from "../src/exness";
 
 const originalFetch = globalThis.fetch;
 
@@ -175,5 +175,15 @@ describe("Exness XAUUSD market data", () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "unsupported_timeframe" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("Exness Trading Full permission attestation", () => {
+  it("accepts only an explicit protected Worker confirmation", () => {
+    expect(isExnessTradingFullAccessConfirmed({ EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "true" })).toBe(true);
+    expect(isExnessTradingFullAccessConfirmed({ EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "false" })).toBe(false);
+    expect(isExnessTradingFullAccessConfirmed({})).toBe(false);
+    expect(isExnessTradingFullAccessConfirmed({ EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "TRUE" })).toBe(false);
   });
 });
