@@ -74,15 +74,15 @@ describe("Cloudflare Workers AI primary model", () => {
 
     expect(AI.run).toHaveBeenCalledTimes(1);
     const primaryRequest = AI.run.mock.calls[0][1] as { messages: Array<{ content: string }> };
-    expect(primaryRequest.messages[1].content).toContain("один лишь RSI overbought/oversold не является подтверждением");
-    expect(primaryRequest.messages[1].content).toContain("H1 определяет основное направление");
-    expect(primaryRequest.messages[1].content).toContain("M15 подтверждает торговую ситуацию");
-    expect(primaryRequest.messages[1].content).toContain("ниже 1.5, верни HOLD");
+    expect(primaryRequest.messages[1].content).toContain("H1 — направление");
+    expect(primaryRequest.messages[1].content).toContain("BUY разрешён только при bullish H1 и M15");
+    expect(primaryRequest.messages[1].content).toContain("M5 — точка входа");
+    expect(primaryRequest.messages[1].content).toContain("не ниже 1.5");
     expect(AI.run).toHaveBeenCalledWith("@cf/zai-org/glm-4.7-flash", expect.objectContaining({
       response_format: { type: "json_object" },
       chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
       temperature: 0.1,
-      max_completion_tokens: 128
+      max_completion_tokens: 192
     }));
     expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
     const reservedNeurons = bind.mock.calls[0][1] as number;
