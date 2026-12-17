@@ -9,6 +9,11 @@ export interface ExnessEnv {
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
   XAU_DEMO_TRADING_ENABLED?: string;
+  EXNESS_TRADING_FULL_ACCESS_CONFIRMED?: string;
+}
+
+export function isExnessTradingFullAccessConfirmed(env: Pick<ExnessEnv, "EXNESS_TRADING_FULL_ACCESS_CONFIRMED">): boolean {
+  return env.EXNESS_TRADING_FULL_ACCESS_CONFIRMED === "true";
 }
 
 type JsonObject = Record<string, unknown>;
@@ -377,7 +382,6 @@ export async function submitDemoXauPosition(
       comment: "Paperclip XAUUSD DEMO"
     };
     const acknowledgement = await signedPostJson(connection.accessPoint, path, connection.apiKey, connection.signingKey, body, idempotencyKey);
-    await env.CACHE.put("exness:xau:trading-full-permission-verified", "true", { expirationTtl: 86400 });
     const operationId = String(acknowledgement.operation_id ?? "");
     if (!/^[0-9]{1,20}$/.test(operationId) || String(acknowledgement.status).toLowerCase() !== "accepted") {
       return { status: "UNKNOWN", idempotencyKey, errorMessage: "invalid_trade_acknowledgement" };
@@ -825,9 +829,10 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     if (![conditions.volume_min, conditions.volume_max, conditions.volume_step, conditions.contract_size].every(value => Number.isFinite(Number(value)) && Number(value) > 0)) blockers.push("xauusd_volume_rules_invalid");
     if (commissionValue.currency && commissionValue.currency !== "USD") blockers.push("commission_currency_not_usd");
 
-    // Read-only API calls cannot prove Trading Full permission. A fresh
-    // executable tick is verified separately. Keep the order gate closed until Trading Full permission is proven by a safe demo-only order attempt.
-    const tradingFullPermissionVerified = (await env.CACHE.get("exness:xau:trading-full-permission-verified")) === "true";
+    // Exness account read endpoints do not expose API-key scope. The operator
+    // confirms Trading > Full access in the Exness API-key UI and records that
+    // attestation in a protected Worker secret. No test order is needed.
+    const tradingFullPermissionVerified = isExnessTradingFullAccessConfirmed(env);
     if (!tradingFullPermissionVerified) blockers.push("trading_full_permission_not_verified");
 
     return Response.json({
