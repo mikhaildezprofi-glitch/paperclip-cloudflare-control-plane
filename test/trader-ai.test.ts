@@ -181,6 +181,26 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("retries once when Workers AI returns non-JSON text, then continues only with valid JSON", async () => {
+    const AI = makeAi();
+    AI.run
+      .mockResolvedValueOnce({ choices: [{ message: { content: "Here is the analysis, but not JSON." } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(idea) } }] });
+    const { db, bind } = makeDb();
+    const fetchMock = stubGroq();
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles);
+
+    expect(AI.run).toHaveBeenCalledTimes(2);
+    expect(AI.run.mock.calls[1][1].messages[1].content).toContain("ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ JSON");
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.idea.side).toBe("HOLD");
+    expect(result.consensus).toBe(false);
+  });
+
   it("fails closed when the independent Groq reviewer is unavailable", async () => {
     const AI = makeAi();
     const { db } = makeDb();
