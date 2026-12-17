@@ -142,6 +142,27 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("includes only sanitized Groq error metadata for provider-side 400 diagnostics", async () => {
+    const AI = makeAi();
+    const { db } = makeDb();
+    const fetchMock = stubGroq(new Response(JSON.stringify({
+      error: {
+        message: "Unsupported response format",
+        type: "invalid_request_error",
+        code: "json_mode_not_supported",
+        param: "response_format"
+      }
+    }), { status: 400, headers: { "content-type": "application/json" } }));
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("groq_http_400_json_mode_not_supported_invalid_request_error_response_format");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed when the D1 budget reservation cannot be written", async () => {
     const AI = makeAi();
     const prepare = vi.fn().mockReturnValue({
