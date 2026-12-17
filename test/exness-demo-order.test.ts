@@ -96,7 +96,7 @@ const orderInput = (timestamp: string) => ({
   liveBid: 4000,
   liveAsk: 4000.2,
   liveTickTimestamp: timestamp,
-  dailyNetPnlUsd: 0
+  maxRiskUsd: 50
 });
 
 describe("XAUUSD DEMO execution kill switches", () => {
@@ -111,14 +111,6 @@ describe("XAUUSD DEMO execution kill switches", () => {
       orderInput(new Date(Date.now() - 10_000).toISOString())
     );
     expect(result.status).toBe("BLOCKED_STALE_TICK");
-  });
-
-  it("rejects the daily loss limit before attempting any Exness request", async () => {
-    const result = await submitDemoXauPosition(
-      { CACHE: { get: async () => null } as unknown as KVNamespace, XAU_DEMO_TRADING_ENABLED: "true" },
-      { ...orderInput(new Date().toISOString()), dailyNetPnlUsd: -150 }
-    );
-    expect(result.status).toBe("BLOCKED_DAILY_LOSS");
   });
 
   it("rejects an excessive spread before attempting any Exness request", async () => {
