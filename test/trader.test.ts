@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTechnicalSnapshot, type Candle } from "../src/trader/analysis";
-import { assessXauUsdRisk } from "../src/trader/risk";
+import { assessXauUsdRisk, canStartOneShotDemoOrder, isDemoPreflightReady } from "../src/trader/risk";
 
 describe("XAUUSD technical snapshot", () => {
   it("calculates trend and momentum from a valid candle series", () => {
@@ -70,5 +70,23 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
     expect(assessXauUsdRisk({ ...base, stopLossPrice: 0 }).reason).toBe("invalid_or_missing_stop_loss");
     expect(assessXauUsdRisk({ ...base, spreadPrice: 0.5 }).reason).toBe("spread_limit_exceeded_or_invalid");
     expect(assessXauUsdRisk({ ...base, slippagePrice: -0.01 }).reason).toBe("invalid_execution_costs");
+  });
+});
+
+describe("XAUUSD DEMO execution gates", () => {
+  it("requires an explicit ready=true preflight and an empty blocker list", () => {
+    expect(isDemoPreflightReady(true, [])).toBe(true);
+    expect(isDemoPreflightReady(false, [])).toBe(false);
+    expect(isDemoPreflightReady(undefined, [])).toBe(false);
+    expect(isDemoPreflightReady(true, ["live_tick_not_verified"])).toBe(false);
+    expect(isDemoPreflightReady("true", [])).toBe(false);
+  });
+
+  it("allows exactly one controlled DEMO order attempt", () => {
+    expect(canStartOneShotDemoOrder(0)).toBe(true);
+    expect(canStartOneShotDemoOrder(1)).toBe(false);
+    expect(canStartOneShotDemoOrder(2)).toBe(false);
+    expect(canStartOneShotDemoOrder(null)).toBe(false);
+    expect(canStartOneShotDemoOrder(-1)).toBe(false);
   });
 });
