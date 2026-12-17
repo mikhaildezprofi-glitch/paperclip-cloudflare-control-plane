@@ -74,6 +74,7 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(AI.run).toHaveBeenCalledTimes(1);
     expect(AI.run).toHaveBeenCalledWith("@cf/zai-org/glm-4.7-flash", expect.objectContaining({
       response_format: { type: "json_object" },
+      chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
       temperature: 0.1,
       max_completion_tokens: 256
     }));
