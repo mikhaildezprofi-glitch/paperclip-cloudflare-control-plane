@@ -33,7 +33,6 @@ export interface RiskAssessment {
 }
 
 const MAX_RISK_PER_TRADE = 0.01;
-const MAX_OPEN_POSITIONS = 1;
 
 function finitePositive(value: number): boolean {
   return Number.isFinite(value) && value > 0;
@@ -62,9 +61,6 @@ export function assessXauUsdRisk(input: RiskAssessmentInput): RiskAssessment {
   if ((input.side === "BUY" && input.stopLossPrice >= input.entryPrice) ||
       (input.side === "SELL" && input.stopLossPrice <= input.entryPrice)) {
     return reject("stop_loss_on_wrong_side", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
-  }
-  if (!Number.isInteger(input.openPositions) || input.openPositions < 0 || input.openPositions >= MAX_OPEN_POSITIONS) {
-    return reject("open_position_limit_reached", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
   }
   if (!Number.isFinite(input.spreadPrice) || input.spreadPrice < 0 ||
       !finitePositive(input.maxSpreadPrice) || input.spreadPrice > input.maxSpreadPrice) {
@@ -106,8 +102,3 @@ export function isDemoPreflightReady(ready: unknown, blockers: unknown): boolean
   return ready === true && Array.isArray(blockers) && blockers.length === 0;
 }
 
-/** Permit a bounded batch of DEMO broker attempts; never allow an unbounded test loop. */
-export function canStartDemoOrderBatch(attemptCount: unknown, maxAttempts = 10): boolean {
-  return Number.isInteger(attemptCount) && Number.isInteger(maxAttempts) &&
-    Number(attemptCount) >= 0 && Number(maxAttempts) > 0 && Number(attemptCount) < Number(maxAttempts);
-}

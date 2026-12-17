@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTechnicalSnapshot, type Candle } from "../src/trader/analysis";
-import { assessXauUsdRisk, canStartDemoOrderBatch, isDemoPreflightReady } from "../src/trader/risk";
+import { assessXauUsdRisk, isDemoPreflightReady } from "../src/trader/risk";
 
 describe("XAUUSD technical snapshot", () => {
   it("calculates trend and momentum from a valid candle series", () => {
@@ -71,6 +71,13 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
     expect(result.estimatedLossUsd).toBe(49.48);
   });
 
+  it("allows multiple simultaneous open positions while enforcing per-trade risk", () => {
+    const result = assessXauUsdRisk({ ...base, openPositions: 5, balanceUsd: 4200 });
+    expect(result.allowed).toBe(true);
+    expect(result.riskBudgetUsd).toBe(42);
+    expect(result.estimatedLossUsd).toBe(42);
+  });
+
   it("fails closed on missing stop, excessive spread or invalid costs", () => {
     expect(assessXauUsdRisk({ ...base, stopLossPrice: 0 }).reason).toBe("invalid_or_missing_stop_loss");
     expect(assessXauUsdRisk({ ...base, spreadPrice: 0.5 }).reason).toBe("spread_limit_exceeded_or_invalid");
@@ -87,13 +94,4 @@ describe("XAUUSD DEMO execution gates", () => {
     expect(isDemoPreflightReady("true", [])).toBe(false);
   });
 
-  it("allows at most ten controlled DEMO order attempts and fails closed on invalid counts", () => {
-    expect(canStartDemoOrderBatch(0)).toBe(true);
-    expect(canStartDemoOrderBatch(9)).toBe(true);
-    expect(canStartDemoOrderBatch(10)).toBe(false);
-    expect(canStartDemoOrderBatch(11)).toBe(false);
-    expect(canStartDemoOrderBatch(null)).toBe(false);
-    expect(canStartDemoOrderBatch(-1)).toBe(false);
-    expect(canStartDemoOrderBatch(0, 0)).toBe(false);
-  });
 });
