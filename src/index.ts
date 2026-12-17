@@ -28,6 +28,7 @@ export interface Env {
   EXNESS_SECRET_KEY?: string;
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
+  EXNESS_TRADING_FULL_ACCESS_CONFIRMED?: string;
   GROQ_API_KEY?: string;
   XAU_DEMO_TRADING_ENABLED?: string;
 }
@@ -498,7 +499,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       const instrument = preflight.instrument && typeof preflight.instrument === "object"
         ? preflight.instrument as Record<string, unknown> : {};
       const blockers = Array.isArray(preflight.blockers)
-        ? (preflight.blockers as string[]).filter(reason => reason !== "trading_full_permission_not_verified")
+        ? preflight.blockers as string[]
         : ["demo_preflight_unavailable"];
       const balanceUsd = Number(preflight.balance_usd);
       const dailyNetPnlUsd = Number(preflight.daily_net_pnl_usd);
