@@ -197,7 +197,15 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
   const context = JSON.stringify({
     instrument: "XAUUSD",
     timeframe: "M5",
-    candles: candles.slice(-100),
+    // Compact 35 recent M5 bars keep the conservative one-character/one-token
+    // Neuron reservation low enough for the five-minute schedule.
+    ohlc_m5: candles.slice(-35).map(c => [
+      Math.floor(Date.parse(c.time) / 60_000),
+      c.open,
+      c.high,
+      c.low,
+      c.close
+    ]),
     technical,
     constraints: {
       account_currency: "USD",
@@ -209,7 +217,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
       no_trade_if_uncertain: true
     }
   });
-  const primaryPrompt = `Ты аналитик XAUUSD. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. Данные: ${context}`;
+  const primaryPrompt = `Ты аналитик XAUUSD. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. OHLC в ohlc_m5 представлены массивами [unix_minute, open, high, low, close], от старых к новым. Технические индикаторы рассчитаны по полной доступной истории. Данные: ${context}`;
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, primaryPrompt)));
 
