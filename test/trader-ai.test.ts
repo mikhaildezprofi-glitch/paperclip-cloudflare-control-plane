@@ -82,6 +82,9 @@ describe("Cloudflare Workers AI primary model", () => {
     const reservedNeurons = bind.mock.calls[0][1] as number;
     expect(reservedNeurons).toBeLessThanOrEqual(24);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    const reviewRequest = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(reviewRequest.messages[0].content).toContain("для SELL корректно TP < entry < SL");
+    expect(reviewRequest.messages[0].content).toContain("reward/risk");
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);

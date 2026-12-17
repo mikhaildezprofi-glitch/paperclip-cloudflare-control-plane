@@ -221,7 +221,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, primaryPrompt)));
 
-  const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
+  const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
   const review = parseReview(extractJson(await groqGenerate(env.GROQ_API_KEY, reviewPrompt)));
   const consensus = idea.side !== "HOLD" &&
     review.approved &&
