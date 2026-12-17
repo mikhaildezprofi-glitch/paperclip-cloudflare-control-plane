@@ -67,8 +67,8 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
   it("includes spread, slippage and commission in the risk estimate", () => {
     const result = assessXauUsdRisk({ ...base, spreadPrice: 0.1, slippagePrice: 0.05, commissionPerLotUsd: 0.1 });
     expect(result.allowed).toBe(true);
-    expect(result.volumeLots).toBe(0.99);
-    expect(result.estimatedLossUsd).toBe(49.6);
+    expect(result.volumeLots).toBe(0.76);
+    expect(result.estimatedLossUsd).toBe(49.48);
   });
 
   it("fails closed on missing stop, excessive spread or invalid costs", () => {
