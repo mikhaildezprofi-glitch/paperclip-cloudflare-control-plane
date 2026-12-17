@@ -301,13 +301,15 @@ export async function submitDemoXauPosition(
       return { status: "BLOCKED_ACCOUNT", idempotencyKey };
     }
     if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
-    const orderTypes = Array.isArray(conditions.order_types) ? conditions.order_types as string[] : [];
+    const orderTypes = Array.isArray(conditions.order_types)
+      ? conditions.order_types.filter((value): value is string => typeof value === "string").map(value => value.toLowerCase())
+      : [];
     const min = Number(conditions.volume_min);
     const max = Number(conditions.volume_max);
     const step = Number(conditions.volume_step);
     const digits = Number(conditions.point_digits);
     if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled" ||
-        !orderTypes.includes("market") || ![min, max, step].every(v => Number.isFinite(v) && v > 0) ||
+        (orderTypes.length > 0 && !orderTypes.includes("market")) || ![min, max, step].every(v => Number.isFinite(v) && v > 0) ||
         !Number.isInteger(digits) || digits !== input.pointDigits ||
         input.volumeLots < min || input.volumeLots > max ||
         Math.abs(Math.round(input.volumeLots / step) * step - input.volumeLots) > 1e-8) {
