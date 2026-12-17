@@ -27,7 +27,7 @@ const PRIMARY_MODEL = "@cf/zai-org/glm-4.7-flash";
 const DAILY_NEURON_BUDGET = 8_000;
 const INPUT_NEURONS_PER_MILLION = 5_500;
 const OUTPUT_NEURONS_PER_MILLION = 36_400;
-const MAX_COMPLETION_TOKENS = 128;
+const MAX_COMPLETION_TOKENS = 192;
 const MAX_PROMPT_CHARS = 20_000;
 
 function extractJson(text: string): Record<string, unknown> {
@@ -278,7 +278,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
       no_trade_if_uncertain: true
     }
   });
-  const primaryPrompt = `Ты аналитик XAUUSD в трёхуровневой системе. H1 определяет основное направление, M15 подтверждает торговую ситуацию, M5 выбирает момент входа. Для BUY требуй bullish тренд H1 и M15; для SELL требуй bearish тренд H1 и M15. Если H1 и M15 не согласованы, верни HOLD. Не открывай сделку против H1/M15 тренда на основании одного RSI. Используй M5 только для точного входа после подтверждения старшими ТФ. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. Контртрендовая сделка допустима только после подтверждённого разворота последними свечами; один лишь RSI overbought/oversold не является подтверждением. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); если он ниже 1.5, верни HOLD, TP искусственно не растягивай. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. OHLC в ohlc_m5 представлены массивами [unix_minute, open, high, low, close], от старых к новым. Технические индикаторы рассчитаны по полной доступной истории. Данные: ${context}`;
+  const primaryPrompt = `Анализируй XAUUSD по трём ТФ: H1 — направление, M15 — подтверждение сетапа, M5 — точка входа. BUY разрешён только при bullish H1 и M15; SELL — только при bearish H1 и M15. При конфликте или неясности верни HOLD. Используй только переданные OHLC и индикаторы, не выдумывай новости/котировки/стакан. Контртренд запрещён без явного разворота последних свечей; RSI сам по себе разворот не подтверждает. RR = |TP-entry|/|entry-SL| должен быть не ниже 1.5, TP искусственно не растягивай. BUY: SL < entry < TP; SELL: TP < entry < SL. Только DEMO, без обещаний прибыли. Верни только JSON по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"кратко","invalidation":"кратко"}. OHLC — массивы [unix_minute,open,high,low,close], от старых к новым. Индикаторы рассчитаны по 100 свечам каждого ТФ. Данные: ${context};
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
 
