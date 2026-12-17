@@ -77,7 +77,7 @@ describe("Cloudflare Workers AI primary model", () => {
       temperature: 0.1,
       max_completion_tokens: 256
     }));
-    expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number));
+    expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
