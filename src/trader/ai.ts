@@ -255,17 +255,17 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
     timeframe_roles: { H1: "direction_filter", M15: "setup_confirmation", M5: "entry_timing" },
     technical_by_timeframe: technicalByTimeframe,
     // Keep OHLC context compact to stay inside the free Workers AI neuron budget.
-    ohlc_m5: candles.slice(-25).map(c => [
+    ohlc_m5: candles.slice(-12).map(c => [
       Math.floor(Date.parse(c.time) / 60_000),
       c.open,
       c.high,
       c.low,
       c.close
     ]),
-    ohlc_m15: higherTimeframes.M15.slice(-10).map(c => [
+    ohlc_m15: higherTimeframes.M15.slice(-4).map(c => [
       Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
     ]),
-    ohlc_h1: higherTimeframes.H1.slice(-10).map(c => [
+    ohlc_h1: higherTimeframes.H1.slice(-4).map(c => [
       Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
     ]),
     constraints: {
