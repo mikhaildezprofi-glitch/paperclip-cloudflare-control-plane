@@ -226,7 +226,7 @@ describe("Exness XAUUSD DEMO order submission", () => {
         });
       }
       if (url.endsWith("/v1/trading/accounts/123456789/snapshot")) {
-        return Response.json({ account_state: { balance: 5000 }, positions: [] });
+        return Response.json({ account_state: { balance: 4200 }, positions: [] });
       }
       if (url.endsWith("/v1/configuration/accounts/123456789/instruments/XAUUSD/conditions")) {
         return Response.json({
