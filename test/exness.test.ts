@@ -192,8 +192,7 @@ describe("Exness Trading Full permission attestation", () => {
 describe("Exness XAUUSD DEMO order submission", () => {
   it("signs and submits a fresh risk-bounded DEMO market order, then confirms it with Exness", async () => {
     const key = await makeSigningKey();
-    const env = makeEnv(key.pem);
-    env.XAU_DEMO_TRADING_ENABLED = "true";
+    const env = { ...makeEnv(key.pem), XAU_DEMO_TRADING_ENABLED: "true" };
     const requests: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
     const socket = {
       accept: vi.fn(),
