@@ -79,6 +79,8 @@ describe("Cloudflare Workers AI primary model", () => {
       max_completion_tokens: 256
     }));
     expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
+    const reservedNeurons = bind.mock.calls[0][1] as number;
+    expect(reservedNeurons).toBeLessThanOrEqual(24);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
