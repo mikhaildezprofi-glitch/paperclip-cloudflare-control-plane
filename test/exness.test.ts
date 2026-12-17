@@ -255,7 +255,7 @@ describe("Exness XAUUSD DEMO order submission", () => {
       liveBid: 3700,
       liveAsk: 3700.2,
       liveTickTimestamp: new Date().toISOString(),
-      dailyNetPnlUsd: 0
+      maxRiskUsd: 42
     });
 
     expect(result.status).toBe("CONFIRMED");
@@ -290,7 +290,7 @@ describe("Exness XAUUSD DEMO order submission", () => {
       signalId: "disabled-123", side: "BUY", volumeLots: 0.01,
       stopLossPrice: 3699, takeProfitPrice: 3702, pointDigits: 3,
       liveBid: 3700, liveAsk: 3700.2,
-      liveTickTimestamp: new Date().toISOString(), dailyNetPnlUsd: 0
+      liveTickTimestamp: new Date().toISOString(), maxRiskUsd: 42
     });
 
     expect(result.status).toBe("DISABLED");
