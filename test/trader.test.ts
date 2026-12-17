@@ -33,11 +33,11 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
     slippagePrice: 0, commissionPerLotUsd: 0, instrument, preferredVolumeLots: 0.01
   };
 
-  it("uses $5,000 USD and calculates $50 per trade / $150 daily limit", () => {
-    const result = assessXauUsdRisk(base);
+  it("calculates 1% trade risk from current balance and disables daily cap in DEMO", () => {
+    const result = assessXauUsdRisk({ ...base, balanceUsd: 4200 });
     expect(result.allowed).toBe(true);
-    expect(result.riskBudgetUsd).toBe(50);
-    expect(result.dailyLossLimitUsd).toBe(150);
+    expect(result.riskBudgetUsd).toBe(42);
+    expect(result.dailyLossLimitUsd).toBe(0);
     expect(result.volumeLots).toBe(0.01);
     expect(result.estimatedLossUsd).toBe(0.5);
   });
@@ -46,12 +46,6 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
     const result = assessXauUsdRisk({ ...base, stopLossPrice: 3949.99 });
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe("minimum_volume_exceeds_risk_budget");
-  });
-
-  it("blocks entries at the $150 daily loss limit", () => {
-    const result = assessXauUsdRisk({ ...base, dailyNetPnlUsd: -150 });
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toBe("daily_loss_limit_reached");
   });
 
   it("rejects a stop placed on the wrong side for the trade direction", () => {
