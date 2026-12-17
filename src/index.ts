@@ -2,7 +2,7 @@ import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarket
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
-import { assessXauUsdRisk, type RiskAssessment } from "./trader/risk";
+import { assessXauUsdRisk, canStartOneShotDemoOrder, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -533,7 +533,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       else if (commissionAmount > 0 && commissionType === "per_million_usd") commissionPerLotUsd = 2 * commissionAmount * entryPrice * contractSize / 1_000_000;
       else if (commissionAmount > 0 && commissionType === "undefined") blockers.push("commission_type_unsupported");
       riskContext = { accountMode: preflight.account_mode, currency: preflight.currency, balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, instrument, blockers };
-      if (blockers.length > 0 || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || typeof preflight.ready_for_demo_order !== "boolean" || !preflight.live_tick_verified) {
+      if (blockers.length > 0 || !isDemoPreflightReady(preflight.ready_for_demo_order, blockers) || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
         const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
         riskAssessment = { allowed: false, reason: blockers.join(",") || "demo_preflight_invalid", riskBudgetUsd: budget, dailyLossLimitUsd: dailyLimit, estimatedLossUsd: null, volumeLots: null, stopDistancePrice: Math.abs(entryPrice - stopLossPrice) };
@@ -570,12 +570,22 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
         riskAssessment?.allowed && riskContext && (storedIdea.side === "BUY" || storedIdea.side === "SELL") &&
         typeof riskAssessment.volumeLots === "number") {
-      const unresolved = await env.DB.prepare(
-        "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
-      ).first<{ id: string; status: string }>();
-      if (unresolved) {
-        demoOrder = { status: "BLOCKED_UNRESOLVED_ORDER", blocking_order_status: unresolved.status };
+      const priorAttempts = await env.DB.prepare(
+        `SELECT COUNT(*) AS total FROM xau_demo_orders
+         WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
+            OR operation_id IS NOT NULL
+            OR error_code IS NOT NULL
+            OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')`
+      ).first<{ total: number }>();
+      if (!canStartOneShotDemoOrder(Number(priorAttempts?.total ?? -1))) {
+        demoOrder = { status: "BLOCKED_ONE_SHOT_LIMIT", max_demo_order_attempts: 1 };
       } else {
+        const unresolved = await env.DB.prepare(
+          "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
+        ).first<{ id: string; status: string }>();
+        if (unresolved) {
+          demoOrder = { status: "BLOCKED_UNRESOLVED_ORDER", blocking_order_status: unresolved.status };
+        } else {
         const orderRowId = makeId();
         const idempotencyKey = "xau-" + id.replace(/[^A-Za-z0-9._~-]/g, "");
         const instrumentContext = riskContext.instrument as Record<string, unknown>;
@@ -585,8 +595,20 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           entry_price: storedIdea.entryPrice, stop_loss_price: storedIdea.stopLossPrice,
           take_profit_price: storedIdea.takeProfitPrice, live_tick_timestamp: riskContext.liveTickTimestamp
         };
+        // Atomically reserve the single DEMO submission slot. The predicate
+        // counts broker attempts and unresolved submissions, but not local
+        // pre-POST blocks such as stale quotes or invalid instrument settings.
         const inserted = await env.DB.prepare(
-          "INSERT OR IGNORE INTO xau_demo_orders (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json) VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?)"
+          `INSERT OR IGNORE INTO xau_demo_orders
+           (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json)
+           SELECT ?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM xau_demo_orders
+             WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
+                OR operation_id IS NOT NULL
+                OR error_code IS NOT NULL
+                OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')
+           )`
         ).bind(
           orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
           Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice), JSON.stringify(requestRecord)
@@ -613,7 +635,10 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           demoOrder = { ...result, database_status: dbStatus };
         } else {
           const existing = await env.DB.prepare("SELECT status, operation_id FROM xau_demo_orders WHERE signal_id = ? LIMIT 1").bind(id).first<{ status: string; operation_id: string | null }>();
-          demoOrder = existing ? { status: existing.status, operation_id: existing.operation_id } : { status: "UNKNOWN" };
+          demoOrder = existing
+            ? { status: existing.status, operation_id: existing.operation_id }
+            : { status: "BLOCKED_ONE_SHOT_LIMIT", max_demo_order_attempts: 1 };
+        }
         }
       }
     }

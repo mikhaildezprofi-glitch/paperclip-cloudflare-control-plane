@@ -103,3 +103,13 @@ export function assessXauUsdRisk(input: RiskAssessmentInput): RiskAssessment {
 
   return { allowed: true, reason: "risk_checks_passed", riskBudgetUsd, dailyLossLimitUsd, estimatedLossUsd, volumeLots, stopDistancePrice };
 }
+
+/** Fail closed unless the live Exness preflight explicitly says the account is ready. */
+export function isDemoPreflightReady(ready: unknown, blockers: unknown): boolean {
+  return ready === true && Array.isArray(blockers) && blockers.length === 0;
+}
+
+/** The controlled verification window permits at most one broker submission attempt. */
+export function canStartOneShotDemoOrder(attemptCount: unknown): boolean {
+  return Number.isInteger(attemptCount) && Number(attemptCount) === 0;
+}
