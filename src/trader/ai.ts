@@ -167,7 +167,15 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
     signal: AbortSignal.timeout(25000)
   });
   const data: any = await response.json().catch(() => null);
-  if (!response.ok) throw new Error("groq_http_" + response.status);
+  if (!response.ok) {
+    const providerError = data?.error;
+    const detail = [providerError?.code, providerError?.type, providerError?.param]
+      .filter((value): value is string => typeof value === "string")
+      .map(value => value.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 48))
+      .filter(Boolean)
+      .join("_");
+    throw new Error("groq_http_" + response.status + (detail ? "_" + detail : ""));
+  }
   const text = data?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text) throw new Error("groq_empty_response");
   return text;
