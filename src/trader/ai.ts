@@ -27,7 +27,7 @@ const PRIMARY_MODEL = "@cf/zai-org/glm-4.7-flash";
 const DAILY_NEURON_BUDGET = 8_000;
 const INPUT_NEURONS_PER_MILLION = 5_500;
 const OUTPUT_NEURONS_PER_MILLION = 36_400;
-const MAX_COMPLETION_TOKENS = 256;
+const MAX_COMPLETION_TOKENS = 192;
 const MAX_PROMPT_CHARS = 20_000;
 
 function extractJson(text: string): Record<string, unknown> {
@@ -254,18 +254,18 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
     instrument: "XAUUSD",
     timeframe_roles: { H1: "direction_filter", M15: "setup_confirmation", M5: "entry_timing" },
     technical_by_timeframe: technicalByTimeframe,
-    // Keep OHLC context compact to stay inside the free Workers AI neuron budget.
-    ohlc_m5: candles.slice(-12).map(c => [
+    // Keep OHLC context minimal; 100-bar indicators carry the longer trend history.
+    ohlc_m5: candles.slice(-8).map(c => [
       Math.floor(Date.parse(c.time) / 60_000),
       c.open,
       c.high,
       c.low,
       c.close
     ]),
-    ohlc_m15: higherTimeframes.M15.slice(-4).map(c => [
+    ohlc_m15: higherTimeframes.M15.slice(-2).map(c => [
       Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
     ]),
-    ohlc_h1: higherTimeframes.H1.slice(-4).map(c => [
+    ohlc_h1: higherTimeframes.H1.slice(-2).map(c => [
       Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
     ]),
     constraints: {
