@@ -92,6 +92,51 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.models.reviewer).toBe("openai/gpt-oss-20b");
   });
 
+  it("converts malformed SELL levels into a safe HOLD instead of failing the scheduler cycle", async () => {
+    const malformedSell = {
+      side: "SELL", confidence: 0.82, entry_price: 4000,
+      stop_loss_price: 3998, take_profit_price: 4002,
+      rationale: "Invalid short setup", invalidation: "None"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(malformedSell) } }] });
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles);
+
+    expect(result.idea).toMatchObject({
+      side: "HOLD", confidence: 0, entryPrice: null,
+      stopLossPrice: null, takeProfitPrice: null,
+      invalidation: "invalid_model_directional_levels"
+    });
+    expect(result.consensus).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("converts malformed BUY levels into a safe HOLD without changing model prices", async () => {
+    const malformedBuy = {
+      side: "BUY", confidence: 0.82, entry_price: 4000,
+      stop_loss_price: 4002, take_profit_price: 3998,
+      rationale: "Invalid long setup", invalidation: "None"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(malformedBuy) } }] });
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles);
+
+    expect(result.idea.side).toBe("HOLD");
+    expect(result.idea.entryPrice).toBeNull();
+    expect(result.idea.stopLossPrice).toBeNull();
+    expect(result.idea.takeProfitPrice).toBeNull();
+    expect(result.consensus).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("blocks inference before calling Workers AI when the daily reservation budget is exhausted", async () => {
     const AI = makeAi();
     const { db } = makeDb(null);
