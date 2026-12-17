@@ -135,43 +135,63 @@ interface WorkersAiChatResponse {
   }>;
 }
 
-async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
-  let response: unknown;
+async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string): Promise<string> {
+  const run = async (userPrompt: string): Promise<string> => {
+    let response: unknown;
+    try {
+      response = await ai.run(PRIMARY_MODEL, {
+        messages: [
+          {
+            role: "system",
+            content: "Ты аналитик XAUUSD. Отвечай только одним валидным JSON-объектом по запрошенной схеме. Не добавляй Markdown, рассуждения или пояснения вне JSON."
+          },
+          { role: "user", content: userPrompt }
+        ],
+        response_format: { type: "json_object" },
+        chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
+        temperature: 0.1,
+        max_completion_tokens: MAX_COMPLETION_TOKENS
+      } as never);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/\b3036\b|account limited|daily free allocation/i.test(message)) {
+        throw new Error("workers_ai_account_free_quota_exhausted");
+      }
+      if (/\b3040\b|out of capacity/i.test(message)) {
+        throw new Error("workers_ai_capacity_unavailable");
+      }
+      throw new Error("workers_ai_inference_failed");
+    }
+
+    const choice = (response as WorkersAiChatResponse | null)?.choices?.[0];
+    const content = choice?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      if (choice?.finish_reason === "length") throw new Error("workers_ai_output_truncated");
+      if (choice?.message?.refusal) throw new Error("workers_ai_refused");
+      throw new Error("workers_ai_empty_response");
+    }
+    return content;
+  };
+
+  const first = await run(prompt);
   try {
-    response = await ai.run(PRIMARY_MODEL, {
-      messages: [
-        {
-          role: "system",
-          content: "Ты аналитик XAUUSD. Отвечай только валидным JSON по запрошенной схеме. Не добавляй Markdown и пояснения вне JSON."
-        },
-        { role: "user", content: prompt }
-      ],
-      response_format: { type: "json_object" },
-      chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
-      temperature: 0.1,
-      max_completion_tokens: MAX_COMPLETION_TOKENS
-    } as never);
+    extractJson(first);
+    return first;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/\b3036\b|account limited|daily free allocation/i.test(message)) {
-      throw new Error("workers_ai_account_free_quota_exhausted");
+    const reason = error instanceof Error ? error.message : "model_json_invalid";
+    if (reason !== "model_json_missing" && reason !== "model_json_invalid") throw error;
+    const retryPrompt = prompt +
+      "\n\nПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ JSON. Повтори анализ по тем же данным. Верни только один компактный JSON-объект строго по указанной схеме. Если качественного входа нет, верни side=HOLD и null для всех цен. Не добавляй текст до или после JSON.";
+    await reserveDailyNeuronBudget(db, retryPrompt);
+    const second = await run(retryPrompt);
+    try {
+      extractJson(second);
+      return second;
+    } catch {
+      throw new Error("workers_ai_json_retry_failed");
     }
-    if (/\b3040\b|out of capacity/i.test(message)) {
-      throw new Error("workers_ai_capacity_unavailable");
-    }
-    throw new Error("workers_ai_inference_failed");
   }
-
-  const choice = (response as WorkersAiChatResponse | null)?.choices?.[0];
-  const content = choice?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    if (choice?.finish_reason === "length") throw new Error("workers_ai_output_truncated");
-    if (choice?.message?.refusal) throw new Error("workers_ai_refused");
-    throw new Error("workers_ai_empty_response");
-  }
-  return content;
 }
-
 async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -237,7 +257,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
   });
   const primaryPrompt = `Ты аналитик XAUUSD. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. Контртрендовая сделка допустима только после подтверждённого разворота последними свечами; один лишь RSI overbought/oversold не является подтверждением. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); если он ниже 1.5, верни HOLD, TP искусственно не растягивай. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. OHLC в ohlc_m5 представлены массивами [unix_minute, open, high, low, close], от старых к новым. Технические индикаторы рассчитаны по полной доступной истории. Данные: ${context}`;
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
-  const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, primaryPrompt)));
+  const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
 
   const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
   const review = parseReview(extractJson(await groqGenerate(env.GROQ_API_KEY, reviewPrompt)));
