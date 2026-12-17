@@ -88,6 +88,9 @@ describe("Cloudflare Workers AI primary model", () => {
     const reviewRequest = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(reviewRequest.messages[0].content).toContain("для SELL корректно TP < entry < SL");
     expect(reviewRequest.messages[0].content).toContain("reward/risk");
+    expect(reviewRequest.messages[0].content).toContain("Верни только один валидный JSON-объект");
+    expect(reviewRequest.include_reasoning).toBe(false);
+    expect(reviewRequest).not.toHaveProperty("response_format");
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
@@ -220,9 +223,9 @@ describe("Cloudflare Workers AI primary model", () => {
     const { db } = makeDb();
     const fetchMock = stubGroq(new Response(JSON.stringify({
       error: {
-        message: "Unsupported response format",
+        message: "Invalid JSON mode configuration",
         type: "invalid_request_error",
-        code: "json_mode_not_supported",
+        code: "json_validate_failed",
         param: "response_format"
       }
     }), { status: 400, headers: { "content-type": "application/json" } }));
@@ -231,7 +234,7 @@ describe("Cloudflare Workers AI primary model", () => {
       AI,
       DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("groq_http_400_json_mode_not_supported_invalid_request_error_response_format");
+    }, candles)).rejects.toThrow("groq_http_400_json_validate_failed_invalid_request_error_response_format");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
