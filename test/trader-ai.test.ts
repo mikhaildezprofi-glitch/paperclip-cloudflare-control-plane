@@ -7,86 +7,174 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Gemini transient failure handling", () => {
-  it("retries a 503 using Retry-After before continuing to the independent Groq review", async () => {
-    const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
-      time: new Date(Date.UTC(2026, 11, 16, 0, i)).toISOString(),
-      open: 4000 + i * 0.1,
-      high: 4001 + i * 0.1,
-      low: 3999 + i * 0.1,
-      close: 4000.5 + i * 0.1
-    }));
-    const idea = {
-      side: "HOLD",
-      confidence: 0.8,
-      entry_price: null,
-      stop_loss_price: null,
-      take_profit_price: null,
-      rationale: "No clear setup",
-      invalidation: "Wait for confirmation"
-    };
-    const review = {
-      approved: false,
-      side: "HOLD",
-      confidence: 0.9,
-      rationale: "No trade"
-    };
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response("temporarily unavailable", {
-        status: 503,
-        headers: { "retry-after": "0" }
-      }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(idea) }] } }]
-      }), { status: 200, headers: { "content-type": "application/json" } }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(review) } }]
-      }), { status: 200, headers: { "content-type": "application/json" } }));
-    vi.stubGlobal("fetch", fetchMock);
+const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
+  time: new Date(Date.UTC(2026, 11, 16, 0, i)).toISOString(),
+  open: 4000 + i * 0.1,
+  high: 4001 + i * 0.1,
+  low: 3999 + i * 0.1,
+  close: 4000.5 + i * 0.1
+}));
+
+const idea = {
+  side: "HOLD",
+  confidence: 0.8,
+  entry_price: null,
+  stop_loss_price: null,
+  take_profit_price: null,
+  rationale: "No clear setup",
+  invalidation: "Wait for confirmation"
+};
+
+const review = {
+  approved: false,
+  side: "HOLD",
+  confidence: 0.9,
+  rationale: "No trade"
+};
+
+function makeDb(reservation: { reserved_neurons: number } | null = { reserved_neurons: 65 }) {
+  const first = vi.fn().mockResolvedValue(reservation);
+  const bind = vi.fn().mockReturnValue({ first });
+  const prepare = vi.fn().mockReturnValue({ bind });
+  return {
+    db: { prepare } as unknown as D1Database,
+    prepare,
+    bind,
+    first
+  };
+}
+
+function makeAi(response: unknown = {
+  choices: [{ message: { content: JSON.stringify(idea) } }],
+  usage: { prompt_tokens: 1200, completion_tokens: 40 }
+}) {
+  return { run: vi.fn().mockResolvedValue(response) } as unknown as Ai & { run: ReturnType<typeof vi.fn> };
+}
+
+function stubGroq(response = new Response(JSON.stringify({
+  choices: [{ message: { content: JSON.stringify(review) } }]
+}), { status: 200, headers: { "content-type": "application/json" } })) {
+  const fetchMock = vi.fn().mockResolvedValue(response);
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+describe("Cloudflare Workers AI primary model", () => {
+  it("uses GLM-4.7-Flash JSON mode and keeps Groq as independent reviewer", async () => {
+    const AI = makeAi();
+    const { db, bind } = makeDb();
+    const fetchMock = stubGroq();
 
     const result = await analyzeXauUsdWithAi({
-      GEMINI_API_KEY: "test-gemini-key",
+      AI,
+      DB: db,
       GROQ_API_KEY: "test-groq-key"
     }, candles);
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(AI.run).toHaveBeenCalledWith("@cf/zai-org/glm-4.7-flash", expect.objectContaining({
+      response_format: { type: "json_object" },
+      temperature: 0.1,
+      max_completion_tokens: 256
+    }));
+    expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
+    expect(result.models.primary).toBe("@cf/zai-org/glm-4.7-flash");
+    expect(result.models.reviewer).toBe("openai/gpt-oss-20b");
   });
-  it("does not retry a Gemini 429 that explicitly reports quota exhaustion", async () => {
-    const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
-      time: new Date(Date.UTC(2026, 11, 16, 0, i)).toISOString(),
-      open: 4000 + i * 0.1,
-      high: 4001 + i * 0.1,
-      low: 3999 + i * 0.1,
-      close: 4000.5 + i * 0.1
-    }));
-    const quotaError = {
-      error: {
-        code: 429,
-        status: "RESOURCE_EXHAUSTED",
-        details: [{
-          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-          violations: [{
-            quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests",
-            quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
-          }]
-        }]
-      }
-    };
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(quotaError), {
-      status: 429,
-      headers: { "content-type": "application/json" }
-    }));
-    vi.stubGlobal("fetch", fetchMock);
+
+  it("blocks inference before calling Workers AI when the daily reservation budget is exhausted", async () => {
+    const AI = makeAi();
+    const { db } = makeDb(null);
+    const fetchMock = stubGroq();
 
     await expect(analyzeXauUsdWithAi({
-      GEMINI_API_KEY: "test-gemini-key",
+      AI,
+      DB: db,
       GROQ_API_KEY: "test-groq-key"
-    }, candles)).rejects.toThrow("gemini_quota_exhausted_GenerateRequestsPerDayPerProjectPerModel-FreeTier");
+    }, candles)).rejects.toThrow("workers_ai_daily_budget_exhausted");
+
+    expect(AI.run).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the AI binding is missing", async () => {
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    await expect(analyzeXauUsdWithAi({
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("workers_ai_binding_missing");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty or malformed Workers AI response before asking Groq to review it", async () => {
+    const AI = makeAi({ choices: [{ message: { content: "" } }] });
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("workers_ai_empty_response");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the independent Groq reviewer is unavailable", async () => {
+    const AI = makeAi();
+    const { db } = makeDb();
+    const fetchMock = stubGroq(new Response("rate limited", { status: 429 }));
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("groq_http_429");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("fails closed when the D1 budget reservation cannot be written", async () => {
+    const AI = makeAi();
+    const prepare = vi.fn().mockReturnValue({
+      bind: vi.fn().mockReturnValue({
+        first: vi.fn().mockRejectedValue(new Error("D1 unavailable"))
+      })
+    });
+    const db = { prepare } as unknown as D1Database;
+    const fetchMock = stubGroq();
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("workers_ai_budget_unavailable");
+
+    expect(AI.run).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("reports Cloudflare's exhausted free allocation distinctly and does not fall back to a paid provider", async () => {
+    const AI = makeAi();
+    AI.run.mockRejectedValue(new Error("3036: account limited; daily free allocation exhausted"));
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
+
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
 
 });

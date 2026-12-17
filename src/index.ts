@@ -19,6 +19,7 @@ export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
   ASSETS: Fetcher;
+  AI: Ai;
   HUB_ADMIN_TOKEN: string;
   APP_ENV?: string;
   HERMES_API_URL?: string;
@@ -27,7 +28,6 @@ export interface Env {
   EXNESS_SECRET_KEY?: string;
   EXNESS_ACCOUNT_ID?: string;
   EXNESS_DISCOVERY_BASE_URL?: string;
-  GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
   XAU_DEMO_TRADING_ENABLED?: string;
 }
