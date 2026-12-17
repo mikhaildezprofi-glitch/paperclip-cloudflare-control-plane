@@ -51,16 +51,34 @@ function parseIdea(value: Record<string, unknown>): AiTradeIdea {
   if (side !== "HOLD" && (![entryPrice, stopLossPrice, takeProfitPrice].every(v => v !== null && Number.isFinite(v) && v > 0))) {
     throw new Error("model_prices_invalid");
   }
-  if (side === "BUY" && !(stopLossPrice! < entryPrice! && takeProfitPrice! > entryPrice!)) throw new Error("model_buy_levels_invalid");
-  if (side === "SELL" && !(stopLossPrice! > entryPrice! && takeProfitPrice! < entryPrice!)) throw new Error("model_sell_levels_invalid");
+  const rationale = String(value.rationale ?? "").slice(0, 1200);
+  const invalidation = String(value.invalidation ?? "").slice(0, 500);
+  const directionalLevelsValid = side === "BUY"
+    ? stopLossPrice! < entryPrice! && takeProfitPrice! > entryPrice!
+    : side === "SELL"
+      ? stopLossPrice! > entryPrice! && takeProfitPrice! < entryPrice!
+      : true;
+  if (side !== "HOLD" && !directionalLevelsValid) {
+    // A malformed directional setup is a no-trade outcome, not a failed
+    // scheduler cycle. Never repair or reverse model-provided price levels.
+    return {
+      side: "HOLD",
+      confidence: 0,
+      entryPrice: null,
+      stopLossPrice: null,
+      takeProfitPrice: null,
+      rationale: ("Сигнал отклонён: модель указала SL/TP на неверной стороне цены. " + rationale).slice(0, 1200),
+      invalidation: "invalid_model_directional_levels"
+    };
+  }
   return {
     side,
     confidence,
     entryPrice,
     stopLossPrice,
     takeProfitPrice,
-    rationale: String(value.rationale ?? "").slice(0, 1200),
-    invalidation: String(value.invalidation ?? "").slice(0, 500)
+    rationale,
+    invalidation
   };
 }
 
