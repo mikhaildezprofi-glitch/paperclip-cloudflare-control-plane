@@ -817,7 +817,7 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     }
     if (account.is_demo !== true || account.account_id !== accountId) blockers.push("account_not_verified_demo");
     if (settings.currency !== "USD") blockers.push("account_currency_not_usd");
-    if (Math.abs(balanceUsd - 5000) > 0.01) blockers.push("demo_balance_not_5000_usd");
+    if (!Number.isFinite(balanceUsd) || balanceUsd <= 0) blockers.push("account_balance_invalid");
     if (settings.trade_mode !== "enabled") blockers.push("account_trading_disabled");
     if (settings.account_status !== "active") blockers.push("account_not_active");
     if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
