@@ -251,7 +251,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
       balance_source: "latest_verified_exness_preflight",
       max_risk_per_trade_percent: 1,
       daily_loss_limit: "disabled_during_demo_testing",
-      preferred_volume_lots: 0.01,
+      volume_sizing: "risk_manager_calculates_from_current_balance_stop_distance_and_instrument_rules",
       no_trade_if_uncertain: true
     }
   });
