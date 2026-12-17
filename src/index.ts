@@ -610,7 +610,6 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     if (allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" && status === "PAPER_PENDING" &&
         riskAssessment?.allowed && riskContext && (storedIdea.side === "BUY" || storedIdea.side === "SELL") &&
         typeof riskAssessment.volumeLots === "number") {
-      {
         const unresolved = await env.DB.prepare(
           "SELECT id, status FROM xau_demo_orders WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION') LIMIT 1"
         ).first<{ id: string; status: string }>();
@@ -626,9 +625,8 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           entry_price: storedIdea.entryPrice, stop_loss_price: storedIdea.stopLossPrice,
           take_profit_price: storedIdea.takeProfitPrice, live_tick_timestamp: riskContext.liveTickTimestamp
         };
-        // Atomically reserve the single DEMO submission slot. The predicate
-        // counts broker attempts and unresolved submissions, but not local
-        // pre-POST blocks such as stale quotes or invalid instrument settings.
+        // Atomically reserve one idempotent submission for this signal.
+        // There is no global attempt counter; unresolved orders remain a hard stop.
         const inserted = await env.DB.prepare(
           `INSERT OR IGNORE INTO xau_demo_orders
            (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json)
@@ -664,7 +662,6 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
             : { status: "BLOCKED_DUPLICATE_OR_RESERVATION_CONFLICT" };
         }
         }
-      }
     }
 
     return json({
