@@ -111,7 +111,10 @@ async function reserveDailyNeuronBudget(db: D1Database, prompt: string): Promise
 }
 
 interface WorkersAiChatResponse {
-  choices?: Array<{ message?: { content?: unknown } }>;
+  choices?: Array<{
+    finish_reason?: string;
+    message?: { content?: unknown; refusal?: string | null };
+  }>;
 }
 
 async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
@@ -126,6 +129,7 @@ async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
         { role: "user", content: prompt }
       ],
       response_format: { type: "json_object" },
+      chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
       temperature: 0.1,
       max_completion_tokens: MAX_COMPLETION_TOKENS
     } as never);
@@ -140,8 +144,13 @@ async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
     throw new Error("workers_ai_inference_failed");
   }
 
-  const content = (response as WorkersAiChatResponse | null)?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) throw new Error("workers_ai_empty_response");
+  const choice = (response as WorkersAiChatResponse | null)?.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    if (choice?.finish_reason === "length") throw new Error("workers_ai_output_truncated");
+    if (choice?.message?.refusal) throw new Error("workers_ai_refused");
+    throw new Error("workers_ai_empty_response");
+  }
   return content;
 }
 
