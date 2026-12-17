@@ -535,7 +535,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       riskContext = { accountMode: preflight.account_mode, currency: preflight.currency, balanceUsd, dailyNetPnlUsd, openPositions, bid, ask, spreadPrice, liveTickAgeMs: preflight.live_tick_age_ms, liveTickTimestamp: preflight.live_tick_timestamp, instrument, blockers };
       if (blockers.length > 0 || !isDemoPreflightReady(preflight.ready_for_demo_order, blockers) || preflight.account_mode !== "DEMO" || preflight.currency !== "USD" || !preflight.live_tick_verified) {
         const budget = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.01).toFixed(2)) : 0;
-        const dailyLimit = Number.isFinite(balanceUsd) && balanceUsd > 0 ? Number((balanceUsd * 0.03).toFixed(2)) : 0;
+        const dailyLimit = 0;
         riskAssessment = { allowed: false, reason: blockers.join(",") || "demo_preflight_invalid", riskBudgetUsd: budget, dailyLossLimitUsd: dailyLimit, estimatedLossUsd: null, volumeLots: null, stopDistancePrice: Math.abs(entryPrice - stopLossPrice) };
       } else {
         riskAssessment = assessXauUsdRisk({
@@ -618,7 +618,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
             signalId: id, side: storedIdea.side, volumeLots,
             stopLossPrice: Number(storedIdea.stopLossPrice), takeProfitPrice: Number(storedIdea.takeProfitPrice),
             pointDigits: Number(instrumentContext.point_digits), liveBid: Number(riskContext.bid), liveAsk: Number(riskContext.ask),
-            liveTickTimestamp: String(riskContext.liveTickTimestamp), dailyNetPnlUsd: Number(riskContext.dailyNetPnlUsd)
+            liveTickTimestamp: String(riskContext.liveTickTimestamp), maxRiskUsd: riskAssessment.riskBudgetUsd
           });
           const dbStatus = result.status === "BLOCKED_PERMISSION" ? "BLOCKED_PERMISSION" :
             result.status === "PENDING" ? "PENDING" : result.status === "CONFIRMED" ? "CONFIRMED" :
