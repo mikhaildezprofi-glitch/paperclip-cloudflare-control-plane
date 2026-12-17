@@ -24,7 +24,7 @@ Replace the Gemini primary signal generator with Cloudflare-hosted `@cf/zai-org/
 ## Design
 - Model ID: `@cf/zai-org/glm-4.7-flash`.
 - Primary generation uses JSON mode, temperature 0.1, and a 256-token output cap.
-- Estimate input tokens conservatively as `ceil(prompt.length / 2)`; estimate Neurons using 5,500 per million input tokens and 36,400 per million output tokens. Reserve before inference.
+- Estimate input tokens conservatively as `prompt.length` (one token per character as a conservative reservation estimate); estimate Neurons using 5,500 per million input tokens and 36,400 per million output tokens. Reserve before inference.
 - D1 table `xau_ai_usage_daily` stores UTC-day reservations. An atomic conditional upsert refuses reservations that would exceed 8,000 Neurons. Reservations are not refunded after failures, deliberately preferring under-use to quota overspend.
 - Prompt length is capped at 20,000 characters. The fixed output cap is 256 tokens.
 - The Cloudflare Free allocation remains the account-level hard stop at 10,000 Neurons/day; the application budget is an additional guard, not a claim to know usage from other Workers on the account.
