@@ -575,7 +575,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
          WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
             OR operation_id IS NOT NULL
             OR error_code IS NOT NULL
-            OR (status = 'REJECTED' AND COALESCE(error_message, '') NOT LIKE 'BLOCKED_%' AND COALESCE(error_message, '') != 'DISABLED')`
+            OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')`
       ).first<{ total: number }>();
       if (!canStartOneShotDemoOrder(Number(priorAttempts?.total ?? -1))) {
         demoOrder = { status: "BLOCKED_ONE_SHOT_LIMIT", max_demo_order_attempts: 1 };
@@ -607,7 +607,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
              WHERE status IN ('SUBMITTING', 'PENDING', 'UNKNOWN', 'BLOCKED_PERMISSION', 'CONFIRMED', 'FAILED')
                 OR operation_id IS NOT NULL
                 OR error_code IS NOT NULL
-                OR (status = 'REJECTED' AND COALESCE(error_message, '') NOT LIKE 'BLOCKED_%' AND COALESCE(error_message, '') != 'DISABLED')
+                OR (status = 'REJECTED' AND COALESCE(json_extract(response_json, '$.status'), '') NOT LIKE 'BLOCKED_%' AND COALESCE(json_extract(response_json, '$.status'), '') != 'DISABLED')
            )`
         ).bind(
           orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
