@@ -5,6 +5,22 @@ import type { Candle } from "../src/trader/analysis";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  it("reports Cloudflare's exhausted free allocation distinctly and does not fall back to a paid provider", async () => {
+    const AI = makeAi();
+    AI.run.mockRejectedValue(new Error("3036: account limited; daily free allocation exhausted"));
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+
+    await expect(analyzeXauUsdWithAi({
+      AI,
+      DB: db,
+      GROQ_API_KEY: "test-groq-key"
+    }, candles)).rejects.toThrow("workers_ai_account_free_quota_exhausted");
+
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
 });
 
 const candles: Candle[] = Array.from({ length: 80 }, (_, i) => ({
