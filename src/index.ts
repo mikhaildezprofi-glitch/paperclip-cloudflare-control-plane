@@ -2,7 +2,7 @@ import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarket
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
-import { assessXauUsdRisk, canStartDemoOrderBatch, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
+import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
