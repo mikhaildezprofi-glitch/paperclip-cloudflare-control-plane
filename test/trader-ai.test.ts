@@ -82,7 +82,7 @@ describe("Cloudflare Workers AI primary model", () => {
       response_format: { type: "json_object" },
       chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
       temperature: 0.1,
-      max_completion_tokens: 256
+      max_completion_tokens: 128
     }));
     expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
     const reservedNeurons = bind.mock.calls[0][1] as number;
