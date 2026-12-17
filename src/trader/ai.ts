@@ -1,7 +1,8 @@
 import { buildTechnicalSnapshot, type Candle } from "./analysis";
 
 export interface AiTraderEnv {
-  GEMINI_API_KEY?: string;
+  AI?: Ai;
+  DB?: D1Database;
   GROQ_API_KEY?: string;
 }
 
@@ -21,6 +22,13 @@ export interface AiReview {
   confidence: number;
   rationale: string;
 }
+
+const PRIMARY_MODEL = "@cf/zai-org/glm-4.7-flash";
+const DAILY_NEURON_BUDGET = 8_000;
+const INPUT_NEURONS_PER_MILLION = 5_500;
+const OUTPUT_NEURONS_PER_MILLION = 36_400;
+const MAX_COMPLETION_TOKENS = 256;
+const MAX_PROMPT_CHARS = 20_000;
 
 function extractJson(text: string): Record<string, unknown> {
   const cleaned = text.trim().replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/i, "");
@@ -71,94 +79,65 @@ function parseReview(value: Record<string, unknown>): AiReview {
   };
 }
 
-async function geminiGenerate(apiKey: string, prompt: string): Promise<string> {
-  let response: Response | null = null;
-  let networkFailed = false;
-  let retryDelayMs: number | null = null;
-  let quotaFailureId = "";
+function estimateNeuronReservation(prompt: string): number {
+  if (prompt.length > MAX_PROMPT_CHARS) throw new Error("workers_ai_prompt_too_large");
+  // Two characters per input token is a deliberately conservative estimate for this compact OHLC payload.
+  const estimatedInputTokens = Math.ceil(prompt.length / 2);
+  return Math.ceil(
+    (estimatedInputTokens * INPUT_NEURONS_PER_MILLION +
+      MAX_COMPLETION_TOKENS * OUTPUT_NEURONS_PER_MILLION) / 1_000_000
+  );
+}
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    networkFailed = false;
-    retryDelayMs = null;
-    quotaFailureId = "";
-    try {
-      response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: "low" } }
-        }),
-        signal: AbortSignal.timeout(45000)
-      });
-    } catch {
-      networkFailed = true;
-    }
+async function reserveDailyNeuronBudget(db: D1Database, prompt: string): Promise<void> {
+  const reservation = estimateNeuronReservation(prompt);
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  try {
+    const row = await db.prepare(
+      `INSERT INTO xau_ai_usage_daily (day_utc, reserved_neurons, updated_at)
+       VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       ON CONFLICT(day_utc) DO UPDATE SET
+         reserved_neurons = xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons <= ?
+       RETURNING reserved_neurons`
+    ).bind(dayUtc, reservation, DAILY_NEURON_BUDGET)
+      .first<{ reserved_neurons: number }>();
+    if (!row) throw new Error("workers_ai_daily_budget_exhausted");
+  } catch (error) {
+    if (error instanceof Error && error.message === "workers_ai_daily_budget_exhausted") throw error;
+    throw new Error("workers_ai_budget_unavailable");
+  }
+}
 
-    if (networkFailed) {
-      if (attempt < 2) {
-        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
-        continue;
-      }
-      break;
-    }
-    if (!response) break;
-    if (response.ok) break;
+interface WorkersAiChatResponse {
+  choices?: Array<{ message?: { content?: unknown } }>;
+}
 
-    if (response.status === 429) {
-      const errorData: any = await response.clone().json().catch(() => null);
-      const details = Array.isArray(errorData?.error?.details) ? errorData.error.details : [];
-      const quotaFailure = details.find((item: any) =>
-        typeof item?.["@type"] === "string" && item["@type"].includes("QuotaFailure")
-      );
-      if (quotaFailure) {
-        const violation = Array.isArray(quotaFailure.violations) ? quotaFailure.violations[0] : null;
-        const rawId = String(violation?.quotaId ?? violation?.quotaMetric ?? "resource_exhausted");
-        quotaFailureId = rawId.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 100);
-        break;
-      }
-      const retryInfo = details.find((item: any) =>
-        typeof item?.["@type"] === "string" && item["@type"].includes("RetryInfo")
-      );
-      const retryDelay = String(retryInfo?.retryDelay ?? "");
-      const match = retryDelay.match(/^(\d+(?:\.\d+)?)(s|ms)$/);
-      if (match) {
-        const amount = Number(match[1]);
-        retryDelayMs = match[2] === "ms" ? amount : amount * 1000;
-      }
-      const header = response.headers.get("retry-after");
-      if (retryDelayMs === null && header) {
-        const seconds = Number(header);
-        const date = Date.parse(header);
-        const parsed = Number.isFinite(seconds) ? seconds * 1000 :
-          Number.isFinite(date) ? date - Date.now() : NaN;
-        if (Number.isFinite(parsed)) retryDelayMs = parsed;
-      }
-      // A 429 without explicit retry guidance is not blindly retried.
-      if (retryDelayMs === null || attempt === 2) break;
-      const boundedRetryDelayMs = Math.max(250, Math.min(60_000, retryDelayMs));
-      await response.body?.cancel();
-      response = null;
-      await new Promise(resolve => setTimeout(resolve, boundedRetryDelayMs));
-      continue;
-    }
-
-    const retryable = [500, 502, 503, 504].includes(response.status);
-    if (!retryable || attempt === 2) break;
-    await response.body?.cancel();
-    response = null;
-    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1000 : 3000));
+async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
+  let response: unknown;
+  try {
+    response = await ai.run(PRIMARY_MODEL, {
+      messages: [
+        {
+          role: "system",
+          content: "Ты аналитик XAUUSD. Отвечай только валидным JSON по запрошенной схеме. Не добавляй Markdown и пояснения вне JSON."
+        },
+        { role: "user", content: prompt }
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0.1,
+      max_completion_tokens: MAX_COMPLETION_TOKENS
+    } as never);
+  } catch {
+    throw new Error("workers_ai_inference_failed");
   }
 
-  if (networkFailed) throw new Error("gemini_network_error");
-  if (quotaFailureId) throw new Error("gemini_quota_exhausted_" + quotaFailureId);
-  if (!response) throw new Error("gemini_no_response");
-  const data: any = await response.json().catch(() => null);
-  if (!response.ok) throw new Error("gemini_http_" + response.status);
-  const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("");
-  if (typeof text !== "string" || !text) throw new Error("gemini_empty_response");
-  return text;
+  const content = (response as WorkersAiChatResponse | null)?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) throw new Error("workers_ai_empty_response");
+  return content;
 }
+
 async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -185,7 +164,8 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
   technical: ReturnType<typeof buildTechnicalSnapshot>;
   models: { primary: string; reviewer: string };
 }> {
-  if (!env.GEMINI_API_KEY || !env.GROQ_API_KEY) throw new Error("ai_secrets_missing");
+  if (!env.AI) throw new Error("workers_ai_binding_missing");
+  if (!env.DB || !env.GROQ_API_KEY) throw new Error("ai_secrets_missing");
   if (candles.length < 60) throw new Error("insufficient_candle_history");
   const technical = buildTechnicalSnapshot(candles);
   if (technical.candleCount < 60 || technical.atr14 === null) throw new Error("invalid_candle_history");
@@ -206,7 +186,8 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
     }
   });
   const primaryPrompt = `Ты аналитик XAUUSD. Используй только предоставленные OHLC данные и индикаторы, не выдумывай новости, котировки или стакан. Выдай JSON строго по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"...","invalidation":"..."}. HOLD обязателен при неясной картине. BUY: SL ниже entry, TP выше. SELL: SL выше entry, TP ниже. Учитывай, что это только DEMO. Не обещай прибыль. Данные: ${context}`;
-  const idea = parseIdea(extractJson(await geminiGenerate(env.GEMINI_API_KEY, primaryPrompt)));
+  await reserveDailyNeuronBudget(env.DB, primaryPrompt);
+  const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, primaryPrompt)));
 
   const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
   const review = parseReview(extractJson(await groqGenerate(env.GROQ_API_KEY, reviewPrompt)));
@@ -215,5 +196,5 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
     review.side === idea.side &&
     idea.confidence >= 0.7 &&
     review.confidence >= 0.7;
-  return { idea, review, consensus, technical, models: { primary: "gemini-3.8-flash", reviewer: "openai/gpt-oss-20b" } };
+  return { idea, review, consensus, technical, models: { primary: PRIMARY_MODEL, reviewer: "openai/gpt-oss-20b" } };
 }
