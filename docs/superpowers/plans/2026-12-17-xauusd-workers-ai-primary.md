@@ -13,7 +13,7 @@
 ## Global Constraints
 - Model: `@cf/zai-org/glm-4.7-flash`.
 - App-side daily budget: 8,000 Neurons; reserve: 2,000 Neurons.
-- Input estimate: `ceil(prompt.length / 2)`; input price: 5,500 Neurons / 1M tokens.
+- Input estimate: `prompt.length` (one token per character as a conservative reservation estimate); input price: 5,500 Neurons / 1M tokens.
 - Output cap: 256 tokens; output price: 36,400 Neurons / 1M tokens.
 - Prompt cap: 20,000 characters.
 - No Gemini fallback, no paid fallback, no automatic billing changes.
