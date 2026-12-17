@@ -131,10 +131,10 @@ async function workersAiGenerate(ai: Ai, prompt: string): Promise<string> {
     } as never);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (/\\b3036\\b|account limited|daily free allocation/i.test(message)) {
+    if (/\b3036\b|account limited|daily free allocation/i.test(message)) {
       throw new Error("workers_ai_account_free_quota_exhausted");
     }
-    if (/\\b3040\\b|out of capacity/i.test(message)) {
+    if (/\b3040\b|out of capacity/i.test(message)) {
       throw new Error("workers_ai_capacity_unavailable");
     }
     throw new Error("workers_ai_inference_failed");
