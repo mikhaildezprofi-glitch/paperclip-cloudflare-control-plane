@@ -73,8 +73,8 @@ describe("Cloudflare Workers AI primary model", () => {
 
     expect(AI.run).toHaveBeenCalledTimes(1);
     const primaryRequest = AI.run.mock.calls[0][1] as { messages: Array<{ content: string }> };
-    expect(primaryRequest.messages[1].content).toContain("Перекупленность или перепроданность RSI сама по себе не является подтверждением разворота");
-    expect(primaryRequest.messages[1].content).toContain("соотношение не ниже 1.5");
+    expect(primaryRequest.messages[1].content).toContain("один лишь RSI overbought/oversold не является подтверждением");
+    expect(primaryRequest.messages[1].content).toContain("ниже 1.5, верни HOLD");
     expect(AI.run).toHaveBeenCalledWith("@cf/zai-org/glm-4.7-flash", expect.objectContaining({
       response_format: { type: "json_object" },
       chat_template_kwargs: { enable_thinking: false, clear_thinking: true },
