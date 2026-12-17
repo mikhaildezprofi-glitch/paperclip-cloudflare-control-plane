@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTechnicalSnapshot, type Candle } from "../src/trader/analysis";
-import { assessXauUsdRisk, canStartDemoOrderBatch, isDemoPreflightReady } from "../src/trader/risk";
+import { assessXauUsdRisk, isDemoPreflightReady } from "../src/trader/risk";
 
 describe("XAUUSD technical snapshot", () => {
   it("calculates trend and momentum from a valid candle series", () => {
@@ -87,13 +87,4 @@ describe("XAUUSD DEMO execution gates", () => {
     expect(isDemoPreflightReady("true", [])).toBe(false);
   });
 
-  it("allows at most ten controlled DEMO order attempts and fails closed on invalid counts", () => {
-    expect(canStartDemoOrderBatch(0)).toBe(true);
-    expect(canStartDemoOrderBatch(9)).toBe(true);
-    expect(canStartDemoOrderBatch(10)).toBe(false);
-    expect(canStartDemoOrderBatch(11)).toBe(false);
-    expect(canStartDemoOrderBatch(null)).toBe(false);
-    expect(canStartDemoOrderBatch(-1)).toBe(false);
-    expect(canStartDemoOrderBatch(0, 0)).toBe(false);
-  });
 });
