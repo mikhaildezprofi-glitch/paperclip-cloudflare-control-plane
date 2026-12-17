@@ -199,8 +199,8 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
     body: JSON.stringify({
       model: "openai/gpt-oss-20b",
       temperature: 0.1,
-      response_format: { type: "json_object" },
-      messages: [{ role: "user", content: prompt }]
+      include_reasoning: false,
+      messages: [{ role: "user", content: prompt + "\n\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
     }),
     signal: AbortSignal.timeout(25000)
   });
