@@ -240,11 +240,11 @@ export interface DemoXauOrderInput {
   liveBid: number;
   liveAsk: number;
   liveTickTimestamp: string;
-  dailyNetPnlUsd: number;
+  maxRiskUsd: number;
 }
 
 export interface DemoXauOrderResult {
-  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_DAILY_LOSS" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
+  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
     "BLOCKED_POSITION" | "BLOCKED_INSTRUMENT" | "BLOCKED_PRICE" | "BLOCKED_PERMISSION" |
     "PENDING" | "CONFIRMED" | "REJECTED" | "FAILED" | "UNKNOWN";
   operationId?: string;
@@ -277,9 +277,6 @@ export async function submitDemoXauPosition(
       input.liveBid <= 0 || input.liveAsk < input.liveBid || input.liveAsk - input.liveBid > 0.3) {
     return { status: "BLOCKED_STALE_TICK", idempotencyKey };
   }
-  if (!Number.isFinite(input.dailyNetPnlUsd) || input.dailyNetPnlUsd <= -150) {
-    return { status: "BLOCKED_DAILY_LOSS", idempotencyKey };
-  }
 
   try {
     const connection = await resolveExnessConnection(env);
@@ -297,7 +294,7 @@ export async function submitDemoXauPosition(
     const balance = Number(accountState.balance);
     if (account.is_demo !== true || account.account_id !== connection.accountId) return { status: "BLOCKED_NOT_DEMO", idempotencyKey };
     if (settings.currency !== "USD" || settings.account_status !== "active" ||
-        settings.trade_mode !== "enabled" || !Number.isFinite(balance) || Math.abs(balance - 5000) > 0.01) {
+        settings.trade_mode !== "enabled" || !Number.isFinite(balance) || balance <= 0) {
       return { status: "BLOCKED_ACCOUNT", idempotencyKey };
     }
     if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
@@ -363,8 +360,11 @@ export async function submitDemoXauPosition(
     }
     const estimatedLossUsd = (stopDistance + (latestTick.ask - latestTick.bid) + 0.1) *
       contractSize * input.volumeLots + commissionPerLotUsd * input.volumeLots;
-    if (!Number.isFinite(estimatedLossUsd) || estimatedLossUsd > 50 + 1e-8) {
-      return { status: "BLOCKED_PRICE", idempotencyKey, errorMessage: "fresh_quote_risk_exceeds_50_usd" };
+    const currentBalanceRiskBudgetUsd = Number((balance * 0.01).toFixed(2));
+    if (!Number.isFinite(currentBalanceRiskBudgetUsd) || currentBalanceRiskBudgetUsd <= 0 ||
+        !Number.isFinite(estimatedLossUsd) || estimatedLossUsd > currentBalanceRiskBudgetUsd + 1e-8 ||
+        !Number.isFinite(input.maxRiskUsd) || input.maxRiskUsd <= 0 || estimatedLossUsd > input.maxRiskUsd + 1e-8) {
+      return { status: "BLOCKED_PRICE", idempotencyKey, errorMessage: "fresh_quote_risk_exceeds_current_balance_budget" };
     }
 
     const path = "/v1/trading/accounts/" + connection.accountId + "/positions";
@@ -781,18 +781,6 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     const positions = positionsValid ? snapshot.positions as JsonObject[] : [];
     const dealsItemsValid = Array.isArray(deals.items);
     const dealRows = dealsItemsValid ? deals.items as JsonObject[] : [];
-    const dailyPnlCurrencyInvalid = dealRows.some(item => {
-      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
-      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
-      return typeof profit.currency === "string" && profit.currency !== "USD";
-    });
-    const dailyDealsSchemaInvalid = !dealsItemsValid || dealRows.some(item => {
-      const deal = item.deal && typeof item.deal === "object" ? item.deal as JsonObject : {};
-      if (typeof deal.type !== "string") return true;
-      if (deal.type === "balance") return false;
-      const profit = deal.profit && typeof deal.profit === "object" ? deal.profit as JsonObject : {};
-      return !Number.isFinite(Number(profit.amount)) || profit.currency !== "USD";
-    });
     const commissionSettings = conditions.commission_settings && typeof conditions.commission_settings === "object"
       ? conditions.commission_settings as JsonObject : {};
     const commissionValue = commissionSettings.commission_value && typeof commissionSettings.commission_value === "object"
@@ -817,16 +805,12 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     }
     if (account.is_demo !== true || account.account_id !== accountId) blockers.push("account_not_verified_demo");
     if (settings.currency !== "USD") blockers.push("account_currency_not_usd");
-    if (Math.abs(balanceUsd - 5000) > 0.01) blockers.push("demo_balance_not_5000_usd");
+    if (!Number.isFinite(balanceUsd) || balanceUsd <= 0) blockers.push("account_balance_invalid");
     if (settings.trade_mode !== "enabled") blockers.push("account_trading_disabled");
     if (settings.account_status !== "active") blockers.push("account_not_active");
     if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
     if (!positionsValid) blockers.push("positions_schema_unrecognized");
     if (openPositions !== 0) blockers.push("open_positions_present");
-    if (dailyDealsSchemaInvalid) blockers.push("daily_deals_schema_unrecognized");
-    if (dailyPnlCurrencyInvalid) blockers.push("daily_pnl_currency_not_usd");
-    if (deals.next_cursor || deals.has_more === true) blockers.push("daily_deals_history_truncated");
-    if (Math.max(0, -dailyNetPnlUsd) >= 150) blockers.push("daily_loss_limit_reached");
     if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled") blockers.push("xauusd_not_tradable");
     if (![conditions.volume_min, conditions.volume_max, conditions.volume_step, conditions.contract_size].every(value => Number.isFinite(Number(value)) && Number(value) > 0)) blockers.push("xauusd_volume_rules_invalid");
     if (commissionValue.currency && commissionValue.currency !== "USD") blockers.push("commission_currency_not_usd");

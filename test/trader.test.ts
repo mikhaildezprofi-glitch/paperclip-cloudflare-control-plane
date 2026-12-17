@@ -30,28 +30,32 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
   const base = {
     balanceUsd: 5000, dailyNetPnlUsd: 0, openPositions: 0, side: "BUY" as const,
     entryPrice: 4000, stopLossPrice: 3999.5, spreadPrice: 0, maxSpreadPrice: 0.3,
-    slippagePrice: 0, commissionPerLotUsd: 0, instrument, preferredVolumeLots: 0.01
+    slippagePrice: 0, commissionPerLotUsd: 0, instrument
   };
 
-  it("uses $5,000 USD and calculates $50 per trade / $150 daily limit", () => {
-    const result = assessXauUsdRisk(base);
+  it("calculates 1% trade risk from current balance and disables daily cap in DEMO", () => {
+    const result = assessXauUsdRisk({ ...base, balanceUsd: 4200 });
     expect(result.allowed).toBe(true);
-    expect(result.riskBudgetUsd).toBe(50);
-    expect(result.dailyLossLimitUsd).toBe(150);
-    expect(result.volumeLots).toBe(0.01);
-    expect(result.estimatedLossUsd).toBe(0.5);
+    expect(result.riskBudgetUsd).toBe(42);
+    expect(result.dailyLossLimitUsd).toBe(0);
+    expect(result.volumeLots).toBe(0.84);
+    expect(result.estimatedLossUsd).toBe(42);
+  });
+
+
+  it("scales lot size with balance and stop distance while keeping risk at or below 1%", () => {
+    const smallerBalance = assessXauUsdRisk({ ...base, balanceUsd: 2500 });
+    const widerStop = assessXauUsdRisk({ ...base, balanceUsd: 4200, stopLossPrice: 3999 });
+    expect(smallerBalance.volumeLots).toBe(0.5);
+    expect(smallerBalance.estimatedLossUsd).toBe(25);
+    expect(widerStop.volumeLots).toBe(0.42);
+    expect(widerStop.estimatedLossUsd).toBe(42);
   });
 
   it("rejects a minimum lot when market-based stop risk exceeds the $50 budget", () => {
     const result = assessXauUsdRisk({ ...base, stopLossPrice: 3949.99 });
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe("minimum_volume_exceeds_risk_budget");
-  });
-
-  it("blocks entries at the $150 daily loss limit", () => {
-    const result = assessXauUsdRisk({ ...base, dailyNetPnlUsd: -150 });
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toBe("daily_loss_limit_reached");
   });
 
   it("rejects a stop placed on the wrong side for the trade direction", () => {
@@ -63,7 +67,8 @@ describe("XAUUSD risk manager for USD DEMO balance", () => {
   it("includes spread, slippage and commission in the risk estimate", () => {
     const result = assessXauUsdRisk({ ...base, spreadPrice: 0.1, slippagePrice: 0.05, commissionPerLotUsd: 0.1 });
     expect(result.allowed).toBe(true);
-    expect(result.estimatedLossUsd).toBe(0.65);
+    expect(result.volumeLots).toBe(0.76);
+    expect(result.estimatedLossUsd).toBe(49.48);
   });
 
   it("fails closed on missing stop, excessive spread or invalid costs", () => {

@@ -33,7 +33,6 @@ export interface RiskAssessment {
 }
 
 const MAX_RISK_PER_TRADE = 0.01;
-const MAX_DAILY_LOSS = 0.03;
 const MAX_OPEN_POSITIONS = 1;
 
 function finitePositive(value: number): boolean {
@@ -53,7 +52,7 @@ function reject(reason: string, riskBudgetUsd: number, dailyLossLimitUsd: number
 export function assessXauUsdRisk(input: RiskAssessmentInput): RiskAssessment {
   const balance = input.balanceUsd;
   const riskBudgetUsd = finitePositive(balance) ? Number((balance * MAX_RISK_PER_TRADE).toFixed(2)) : 0;
-  const dailyLossLimitUsd = finitePositive(balance) ? Number((balance * MAX_DAILY_LOSS).toFixed(2)) : 0;
+  const dailyLossLimitUsd = 0; // Daily loss cap is disabled during DEMO testing.
   const stopDistancePrice = Math.abs(input.entryPrice - input.stopLossPrice);
 
   if (!finitePositive(balance)) return reject("invalid_account_balance", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
@@ -64,8 +63,6 @@ export function assessXauUsdRisk(input: RiskAssessmentInput): RiskAssessment {
       (input.side === "SELL" && input.stopLossPrice <= input.entryPrice)) {
     return reject("stop_loss_on_wrong_side", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
   }
-  if (!Number.isFinite(input.dailyNetPnlUsd)) return reject("invalid_daily_pnl", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
-  if (Math.max(0, -input.dailyNetPnlUsd) >= dailyLossLimitUsd) return reject("daily_loss_limit_reached", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
   if (!Number.isInteger(input.openPositions) || input.openPositions < 0 || input.openPositions >= MAX_OPEN_POSITIONS) {
     return reject("open_position_limit_reached", riskBudgetUsd, dailyLossLimitUsd, stopDistancePrice);
   }
