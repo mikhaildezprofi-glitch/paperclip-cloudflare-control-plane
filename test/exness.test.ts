@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleExnessMarketCandles, handleExnessReadOnlyStatus, isExnessTradingFullAccessConfirmed } from "../src/exness";
+import { handleExnessMarketCandles, handleExnessReadOnlyStatus, isExnessTradingFullAccessConfirmed, submitDemoXauPosition } from "../src/exness";
 
 const originalFetch = globalThis.fetch;
 
@@ -185,5 +185,116 @@ describe("Exness Trading Full permission attestation", () => {
     expect(isExnessTradingFullAccessConfirmed({ EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "false" })).toBe(false);
     expect(isExnessTradingFullAccessConfirmed({})).toBe(false);
     expect(isExnessTradingFullAccessConfirmed({ EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "TRUE" })).toBe(false);
+  });
+});
+
+
+describe("Exness XAUUSD DEMO order submission", () => {
+  it("signs and submits a fresh risk-bounded DEMO market order, then confirms it with Exness", async () => {
+    const key = await makeSigningKey();
+    const env = makeEnv(key.pem);
+    env.XAU_DEMO_TRADING_ENABLED = "true";
+    const requests: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
+    const socket = {
+      accept: vi.fn(),
+      binaryType: "arraybuffer",
+      close: vi.fn(),
+      send: vi.fn(),
+      addEventListener: vi.fn((type: string, listener: (event: { data: string }) => void) => {
+        if (type === "message") queueMicrotask(() => listener({ data: JSON.stringify({
+          instrument: "XAUUSD", bid: 3700, ask: 3700.2, timestamp: new Date().toISOString()
+        }) }));
+      })
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === "string" ? init.body : "";
+      requests.push({ url, method, headers, body });
+
+      if (url.includes("/v1/server-events/accounts/123456789/ws/ticks")) {
+        return { status: 101, webSocket: socket } as unknown as Response;
+      }
+      if (url.includes("/v1/trading/access-point")) {
+        return Response.json({ account_id: "123456789", access_point: "https://trading.exness.com" });
+      }
+      if (url.endsWith("/v1/configuration/accounts/123456789/account")) {
+        return Response.json({
+          account_id: "123456789", is_demo: true,
+          settings: { currency: "USD", account_status: "active", trade_mode: "enabled" }
+        });
+      }
+      if (url.endsWith("/v1/trading/accounts/123456789/snapshot")) {
+        return Response.json({ account_state: { balance: 5000 }, positions: [] });
+      }
+      if (url.endsWith("/v1/configuration/accounts/123456789/instruments/XAUUSD/conditions")) {
+        return Response.json({
+          instrument: "XAUUSD", trade_mode: "enabled", order_types: ["market"],
+          volume_min: 0.01, volume_max: 100, volume_step: 0.01,
+          point_digits: 3, contract_size: 100,
+          commission_settings: { commission_value: { amount: 0, currency: "USD" }, commission_type: "per_lot_per_side" }
+        });
+      }
+      if (url.endsWith("/v1/trading/accounts/123456789/positions") && method === "POST") {
+        return Response.json({ operation_id: "12345", status: "accepted" });
+      }
+      if (url.endsWith("/v1/trading/accounts/123456789/operations/12345")) {
+        return Response.json({ operation_id: "12345", status: "confirmed" });
+      }
+      throw new Error("unexpected_exness_request: " + method + " " + url);
+    }) as typeof fetch;
+
+    const result = await submitDemoXauPosition(env, {
+      signalId: "signal-123",
+      side: "BUY",
+      volumeLots: 0.01,
+      stopLossPrice: 3699,
+      takeProfitPrice: 3702,
+      pointDigits: 3,
+      liveBid: 3700,
+      liveAsk: 3700.2,
+      liveTickTimestamp: new Date().toISOString(),
+      dailyNetPnlUsd: 0
+    });
+
+    expect(result.status).toBe("CONFIRMED");
+    expect(result.operationId).toBe("12345");
+    expect(result.idempotencyKey).toBe("xau-signal-123");
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+
+    const post = requests.find(request => request.method === "POST" && request.url.endsWith("/v1/trading/accounts/123456789/positions"));
+    expect(post).toBeDefined();
+    expect(JSON.parse(post!.body)).toMatchObject({
+      instrument: "XAUUSD", side: "buy", volume: "0.01",
+      stop_loss_price: "3699.000", take_profit_price: "3702.000",
+      comment: "Paperclip XAUUSD DEMO"
+    });
+    expect(post!.headers.get("EXN-IDEMPOTENCY-KEY")).toBe("xau-signal-123");
+    const signedPayload = JSON.parse(new TextDecoder().decode(decodeBase64Url(post!.headers.get("EXN-DATA")!)));
+    expect(signedPayload).toMatchObject({
+      api_key: "test-api-key", idempotency_key: "xau-signal-123",
+      method: "POST", path: "/v1/trading/accounts/123456789/positions"
+    });
+    expect(signedPayload.body_hash).toBeTruthy();
+    expect(requests.some(request => request.url.endsWith("/v1/trading/accounts/123456789/operations/12345"))).toBe(true);
+  });
+
+  it("does not contact Exness when DEMO execution is disabled", async () => {
+    const key = await makeSigningKey();
+    const env = makeEnv(key.pem);
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const result = await submitDemoXauPosition(env, {
+      signalId: "disabled-123", side: "BUY", volumeLots: 0.01,
+      stopLossPrice: 3699, takeProfitPrice: 3702, pointDigits: 3,
+      liveBid: 3700, liveAsk: 3700.2,
+      liveTickTimestamp: new Date().toISOString(), dailyNetPnlUsd: 0
+    });
+
+    expect(result.status).toBe("DISABLED");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
