@@ -248,9 +248,9 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[]): 
     constraints: {
       account_currency: "USD",
       account_mode: "DEMO_ONLY",
-      balance_usd: 5000,
-      max_risk_per_trade_usd: 50,
-      max_daily_loss_usd: 150,
+      balance_source: "latest_verified_exness_preflight",
+      max_risk_per_trade_percent: 1,
+      daily_loss_limit: "disabled_during_demo_testing",
       preferred_volume_lots: 0.01,
       no_trade_if_uncertain: true
     }
