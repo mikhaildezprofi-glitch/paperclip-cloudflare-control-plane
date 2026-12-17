@@ -240,11 +240,11 @@ export interface DemoXauOrderInput {
   liveBid: number;
   liveAsk: number;
   liveTickTimestamp: string;
-  dailyNetPnlUsd: number;
+  maxRiskUsd: number;
 }
 
 export interface DemoXauOrderResult {
-  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_DAILY_LOSS" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
+  status: "DISABLED" | "BLOCKED_STALE_TICK" | "BLOCKED_NOT_DEMO" | "BLOCKED_ACCOUNT" |
     "BLOCKED_POSITION" | "BLOCKED_INSTRUMENT" | "BLOCKED_PRICE" | "BLOCKED_PERMISSION" |
     "PENDING" | "CONFIRMED" | "REJECTED" | "FAILED" | "UNKNOWN";
   operationId?: string;
@@ -277,9 +277,6 @@ export async function submitDemoXauPosition(
       input.liveBid <= 0 || input.liveAsk < input.liveBid || input.liveAsk - input.liveBid > 0.3) {
     return { status: "BLOCKED_STALE_TICK", idempotencyKey };
   }
-  if (!Number.isFinite(input.dailyNetPnlUsd) || input.dailyNetPnlUsd <= -150) {
-    return { status: "BLOCKED_DAILY_LOSS", idempotencyKey };
-  }
 
   try {
     const connection = await resolveExnessConnection(env);
@@ -297,7 +294,7 @@ export async function submitDemoXauPosition(
     const balance = Number(accountState.balance);
     if (account.is_demo !== true || account.account_id !== connection.accountId) return { status: "BLOCKED_NOT_DEMO", idempotencyKey };
     if (settings.currency !== "USD" || settings.account_status !== "active" ||
-        settings.trade_mode !== "enabled" || !Number.isFinite(balance) || Math.abs(balance - 5000) > 0.01) {
+        settings.trade_mode !== "enabled" || !Number.isFinite(balance) || balance <= 0) {
       return { status: "BLOCKED_ACCOUNT", idempotencyKey };
     }
     if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
@@ -363,8 +360,11 @@ export async function submitDemoXauPosition(
     }
     const estimatedLossUsd = (stopDistance + (latestTick.ask - latestTick.bid) + 0.1) *
       contractSize * input.volumeLots + commissionPerLotUsd * input.volumeLots;
-    if (!Number.isFinite(estimatedLossUsd) || estimatedLossUsd > 50 + 1e-8) {
-      return { status: "BLOCKED_PRICE", idempotencyKey, errorMessage: "fresh_quote_risk_exceeds_50_usd" };
+    const currentBalanceRiskBudgetUsd = Number((balance * 0.01).toFixed(2));
+    if (!Number.isFinite(currentBalanceRiskBudgetUsd) || currentBalanceRiskBudgetUsd <= 0 ||
+        !Number.isFinite(estimatedLossUsd) || estimatedLossUsd > currentBalanceRiskBudgetUsd + 1e-8 ||
+        !Number.isFinite(input.maxRiskUsd) || input.maxRiskUsd <= 0 || estimatedLossUsd > input.maxRiskUsd + 1e-8) {
+      return { status: "BLOCKED_PRICE", idempotencyKey, errorMessage: "fresh_quote_risk_exceeds_current_balance_budget" };
     }
 
     const path = "/v1/trading/accounts/" + connection.accountId + "/positions";
