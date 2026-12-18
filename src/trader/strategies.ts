@@ -244,3 +244,12 @@ export function evaluateXauStrategies(input: Candle[]): StrategyEvaluation[] {
 export function getXauStrategyIds(): XauStrategyId[] {
   return [...STRATEGIES];
 }
+
+
+/** Rotate the first strategy evaluated so a scarce daily AI budget cannot systematically favor one module. */
+export function rotateXauStrategyIds(offset: number): XauStrategyId[] {
+  const ids = [...STRATEGIES];
+  if (ids.length === 0) return ids;
+  const shift = ((Math.trunc(offset) % ids.length) + ids.length) % ids.length;
+  return [...ids.slice(shift), ...ids.slice(0, shift)];
+}

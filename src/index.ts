@@ -3,7 +3,7 @@ import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
-import { evaluateXauStrategies, getXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
+import { evaluateXauStrategies, getXauStrategyIds, rotateXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
 import { calculateExnessPositionOutcome } from "./trader/outcomes";
 import {
   buildCoordinatorRunRequest,
@@ -1485,7 +1485,8 @@ export default {
             };
           }
           const strategyResults: Array<Record<string, unknown>> = [];
-          for (const strategyId of getXauStrategyIds()) {
+          const strategyOrder = rotateXauStrategyIds(Math.floor(Date.now() / 300_000));
+          for (const strategyId of strategyOrder) {
             try {
               const response = await handleXauAnalysis(env, true, strategyId);
               const result = await response.json().catch(() => ({})) as Record<string, unknown>;

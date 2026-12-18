@@ -307,9 +307,9 @@ async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string,
     return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    // Provider rate limits and our own conservative Groq budget both use the independent Cloudflare fallback.
-    if (!/^groq_http_429(?:_|$)/.test(reason) &&
-        reason !== "groq_daily_budget_exhausted" && reason !== "groq_minute_budget_exhausted") throw error;
+    // Only an unexpected provider 429 activates Cloudflare fallback.
+    // Local budget exhaustion is intentional and fails closed to preserve the daily neuron reserve.
+    if (!/^groq_http_429(?:_|$)/.test(reason)) throw error;
     // Reserve the fallback inference against the same hard daily free-neuron budget.
     await reserveDailyNeuronBudget(db, prompt);
     const content = await workersAiGenerate(ai, db, prompt, REVIEW_FALLBACK_MODEL);
