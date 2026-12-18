@@ -243,6 +243,40 @@ async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Pro
     }),
     signal: AbortSignal.timeout(25000)
   });
+  const rateLimitHeaders = {
+    limitRequests: response.headers.get("x-ratelimit-limit-requests"),
+    remainingRequests: response.headers.get("x-ratelimit-remaining-requests"),
+    limitTokens: response.headers.get("x-ratelimit-limit-tokens"),
+    remainingTokens: response.headers.get("x-ratelimit-remaining-tokens"),
+    resetRequests: response.headers.get("x-ratelimit-reset-requests"),
+    resetTokens: response.headers.get("x-ratelimit-reset-tokens")
+  };
+  const asHeaderNumber = (value: string | null): number | null => {
+    if (value === null) return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  try {
+    await db.prepare(
+      `UPDATE xau_groq_usage_daily SET
+        provider_limit_requests = ?, provider_remaining_requests = ?,
+        provider_limit_tokens = ?, provider_remaining_tokens = ?,
+        provider_reset_requests = ?, provider_reset_tokens = ?,
+        provider_rate_limit_observed_at = ?
+       WHERE day_utc = ?`
+    ).bind(
+      asHeaderNumber(rateLimitHeaders.limitRequests),
+      asHeaderNumber(rateLimitHeaders.remainingRequests),
+      asHeaderNumber(rateLimitHeaders.limitTokens),
+      asHeaderNumber(rateLimitHeaders.remainingTokens),
+      rateLimitHeaders.resetRequests,
+      rateLimitHeaders.resetTokens,
+      new Date().toISOString(),
+      new Date().toISOString().slice(0, 10)
+    ).run();
+  } catch {
+    // Provider quota telemetry must never change the model decision.
+  }
   const data: any = await response.json().catch(() => null);
   if (!response.ok) {
     const providerError = data?.error;

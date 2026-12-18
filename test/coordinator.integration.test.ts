@@ -44,7 +44,7 @@ describe("Paperclip D1 and Hermes integration", () => {
     const migrationCount = await env.DB.prepare(
       "SELECT COUNT(*) AS total FROM d1_migrations"
     ).first<{ total: number }>();
-    expect(migrationCount?.total).toBe(17);
+    expect(migrationCount?.total).toBe(18);
 
     const originalFetch = globalThis.fetch;
     const runRequests: Array<{ run_id: string; session_id: string }> = [];
