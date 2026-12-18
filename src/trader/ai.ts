@@ -298,7 +298,11 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
 
   const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD в трёхуровневой схеме H1 → M15 → M5. Проверь, что H1 задаёт направление, M15 подтверждает сетап, а M5 даёт точку входа. BUY разрешён только при bullish H1 и M15; SELL только при bearish H1 и M15. При конфликте старших таймфреймов отклоняй сигнал. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
-  const reviewResult = await independentReviewGenerate(env.AI, env.DB, env.GROQ_API_KEY, reviewPrompt);
+  // A HOLD is already a no-trade decision. Do not spend a scarce reviewer request
+  // validating a signal that cannot reach execution; review only BUY/SELL candidates.
+  const reviewResult = idea.side === "HOLD"
+    ? { content: JSON.stringify({ approved: false, side: "HOLD", confidence: 0, rationale: "Первичная модель не предложила сделку; независимая проверка не требуется." }), model: "skipped_no_trade_candidate" }
+    : await independentReviewGenerate(env.AI, env.DB, env.GROQ_API_KEY, reviewPrompt);
   const review = parseReview(extractJson(reviewResult.content));
   const requiredTrend = idea.side === "BUY" ? "bullish" : idea.side === "SELL" ? "bearish" : "neutral";
   const timeframeAlignment = {
