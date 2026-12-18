@@ -1,9 +1,10 @@
-import { getExnessOperationStatus, handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, submitDemoXauPosition } from "./exness";
+import { getExnessOperationStatus, getExnessStrategyReconciliationData, handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, submitDemoXauPosition } from "./exness";
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import { evaluateXauStrategies, getXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
+import { calculateExnessPositionOutcome } from "./trader/outcomes";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -447,6 +448,88 @@ async function reconcilePendingDemoOrders(env: Env): Promise<void> {
   }
 }
 
+interface StrategyOrderForOutcome {
+  id: string;
+  position_id: string | null;
+  estimated_loss_usd: number | null;
+  volume_lots: number;
+  side: "BUY" | "SELL";
+  created_at: string;
+  strategy_id: string;
+}
+
+async function reconcileClosedStrategyTrades(env: Env): Promise<Record<string, unknown>> {
+  const result = await env.DB.prepare(
+    `SELECT o.id, o.position_id, o.estimated_loss_usd, o.volume_lots, o.side, o.created_at, s.strategy_id
+     FROM xau_demo_orders o
+     JOIN xau_ai_signals s ON s.id = o.signal_id
+     WHERE o.status = 'CONFIRMED' AND o.closed_at IS NULL AND s.strategy_id != 'legacy'
+     ORDER BY o.created_at ASC LIMIT 200`
+  ).all<StrategyOrderForOutcome>();
+  const orders = result.results ?? [];
+  if (orders.length === 0) return { checked_orders: 0, position_ids_backfilled: 0, closed_orders: 0, unattributed_confirmed_orders: 0 };
+
+  const oldestMs = Math.min(...orders.map(order => Date.parse(order.created_at)).filter(Number.isFinite));
+  if (!Number.isFinite(oldestMs)) throw new Error("strategy_order_timestamp_invalid");
+  const from = new Date(Math.max(0, oldestMs - 60_000)).toISOString();
+  const history = await getExnessStrategyReconciliationData(env, from);
+  const openPositionIds = new Set(history.openPositionIds);
+  const claimedPositionIds = new Set(orders.map(order => order.position_id).filter((id): id is string => Boolean(id)));
+  let positionIdsBackfilled = 0;
+  let closedOrders = 0;
+
+  for (const order of orders) {
+    if (order.position_id) continue;
+    const orderTime = Date.parse(order.created_at);
+    const matches = history.openPositions.filter(position => {
+      const positionId = position.position_id;
+      const id = typeof positionId === "string" ? positionId : Number.isSafeInteger(positionId) ? String(positionId) : "";
+      const direction = String(position.direction ?? "").toLowerCase();
+      const createdAt = Date.parse(String(position.create_time ?? ""));
+      const volume = Number(position.initial_volume ?? position.volume);
+      return id.length > 0 && !claimedPositionIds.has(id) &&
+        position.instrument === "XAUUSD" &&
+        direction === order.side.toLowerCase() &&
+        Number.isFinite(volume) && Math.abs(volume - order.volume_lots) <= 1e-8 &&
+        Number.isFinite(createdAt) && createdAt >= orderTime - 30_000 && createdAt <= orderTime + 10 * 60_000;
+    });
+    if (matches.length === 1) {
+      const rawId = matches[0].position_id;
+      const positionId = typeof rawId === "string" ? rawId : String(rawId);
+      await env.DB.prepare(
+        "UPDATE xau_demo_orders SET position_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND position_id IS NULL"
+      ).bind(positionId, order.id).run();
+      order.position_id = positionId;
+      claimedPositionIds.add(positionId);
+      openPositionIds.add(positionId);
+      positionIdsBackfilled += 1;
+    }
+  }
+
+  for (const order of orders) {
+    if (!order.position_id || openPositionIds.has(order.position_id)) continue;
+    const outcome = calculateExnessPositionOutcome(history.deals, order.position_id, order.estimated_loss_usd);
+    if (!outcome) continue;
+    const closedAt = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE xau_demo_orders SET net_pnl_usd = ?, closed_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'CONFIRMED' AND closed_at IS NULL"
+      ).bind(outcome.netPnlUsd, closedAt, order.id),
+      env.DB.prepare(
+        "UPDATE xau_strategy_signal_log SET outcome_r = ?, net_pnl_usd = ?, closed_at = ? WHERE demo_order_id = ? AND closed_at IS NULL"
+      ).bind(outcome.outcomeR, outcome.netPnlUsd, closedAt, order.id)
+    ]);
+    closedOrders += 1;
+  }
+
+  return {
+    checked_orders: orders.length,
+    position_ids_backfilled: positionIdsBackfilled,
+    closed_orders: closedOrders,
+    unattributed_confirmed_orders: orders.filter(order => !order.position_id).length
+  };
+}
+
 async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyId?: XauStrategyId): Promise<Response> {
     const timeframes = [
       { timeframe: "M5", count: 100, maxAgeMs: 10 * 60 * 1000 },
@@ -675,17 +758,19 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
       const requestRecord = {
           signal_id: id, side: storedIdea.side, volume_lots: volumeLots,
           entry_price: storedIdea.entryPrice, stop_loss_price: storedIdea.stopLossPrice,
-          take_profit_price: storedIdea.takeProfitPrice, live_tick_timestamp: riskContext.liveTickTimestamp
+          take_profit_price: storedIdea.takeProfitPrice, estimated_loss_usd: riskAssessment.estimatedLossUsd,
+          live_tick_timestamp: riskContext.liveTickTimestamp
         };
         // Reserve by unique signal/idempotency key only. There is no total
         // attempt cap and no cap on already-confirmed open DEMO positions.
         const inserted = await env.DB.prepare(
           `INSERT OR IGNORE INTO xau_demo_orders
-           (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, request_json)
-           VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?)`
+           (id, signal_id, idempotency_key, status, side, volume_lots, entry_price, stop_loss_price, take_profit_price, estimated_loss_usd, request_json)
+           VALUES (?, ?, ?, 'SUBMITTING', ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           orderRowId, id, idempotencyKey, storedIdea.side, volumeLots,
-          Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice), JSON.stringify(requestRecord)
+          Number(storedIdea.entryPrice), Number(storedIdea.stopLossPrice), Number(storedIdea.takeProfitPrice),
+          riskAssessment.estimatedLossUsd, JSON.stringify(requestRecord)
         ).run();
         if ((inserted.meta.changes ?? 0) > 0) {
           const result: DemoXauOrderResult = await submitDemoXauPosition(env, {
@@ -698,13 +783,14 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
             result.status === "PENDING" ? "PENDING" : result.status === "CONFIRMED" ? "CONFIRMED" :
             result.status === "FAILED" ? "FAILED" : result.status === "UNKNOWN" ? "UNKNOWN" : "REJECTED";
           await env.DB.prepare(
-            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, entry_price = ?, stop_loss_price = ?, take_profit_price = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+            "UPDATE xau_demo_orders SET operation_id = ?, status = ?, error_code = ?, error_message = ?, response_json = ?, entry_price = ?, stop_loss_price = ?, take_profit_price = ?, position_id = ?, estimated_loss_usd = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
           ).bind(
             result.operationId ?? null, dbStatus, result.errorCode ?? null,
             result.errorMessage ?? (result.status === "CONFIRMED" || result.status === "PENDING" ? null : result.status),
             JSON.stringify(result), result.entryPrice ?? Number(storedIdea.entryPrice),
             result.stopLossPrice ?? Number(storedIdea.stopLossPrice),
-            result.takeProfitPrice ?? Number(storedIdea.takeProfitPrice), orderRowId
+            result.takeProfitPrice ?? Number(storedIdea.takeProfitPrice), result.positionId ?? null,
+            riskAssessment.estimatedLossUsd, orderRowId
           ).run();
           demoOrder = { ...result, database_status: dbStatus };
         } else {
@@ -857,7 +943,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (request.method === "GET" && url.pathname === "/api/trader/strategies") {
     const result = await env.DB.prepare(
-      "SELECT st.strategy_id, st.enabled, COUNT(log.id) AS evaluated_candles, SUM(CASE WHEN log.status != 'NO_SETUP' THEN 1 ELSE 0 END) AS candidates, SUM(CASE WHEN log.status IN ('AI_APPROVED', 'DEMO_PENDING', 'DEMO_CONFIRMED') THEN 1 ELSE 0 END) AS ai_approved, SUM(CASE WHEN orders.status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders, SUM(CASE WHEN orders.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_orders, SUM(CASE WHEN log.outcome_r IS NOT NULL THEN 1 ELSE 0 END) AS closed_trades, AVG(log.outcome_r) AS average_r, SUM(log.net_pnl_usd) AS net_pnl_usd FROM xau_strategy_state st LEFT JOIN xau_strategy_signal_log log ON log.strategy_id = st.strategy_id LEFT JOIN xau_demo_orders orders ON orders.id = log.demo_order_id GROUP BY st.strategy_id, st.enabled ORDER BY st.strategy_id"
+      "SELECT st.strategy_id, st.enabled, COUNT(log.id) AS evaluated_candles, SUM(CASE WHEN log.status != 'NO_SETUP' THEN 1 ELSE 0 END) AS candidates, SUM(CASE WHEN log.status IN ('AI_APPROVED', 'DEMO_PENDING', 'DEMO_CONFIRMED') THEN 1 ELSE 0 END) AS ai_approved, SUM(CASE WHEN orders.status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders, SUM(CASE WHEN orders.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_orders, SUM(CASE WHEN log.closed_at IS NOT NULL THEN 1 ELSE 0 END) AS closed_trades, AVG(log.outcome_r) AS average_r, SUM(log.net_pnl_usd) AS net_pnl_usd FROM xau_strategy_state st LEFT JOIN xau_strategy_signal_log log ON log.strategy_id = st.strategy_id LEFT JOIN xau_demo_orders orders ON orders.id = log.demo_order_id GROUP BY st.strategy_id, st.enabled ORDER BY st.strategy_id"
     ).all();
     return json({ strategies: result.results ?? [] });
   }
@@ -1365,6 +1451,15 @@ export default {
       ctx.waitUntil((async () => {
         try {
           await reconcilePendingDemoOrders(env);
+          let outcomeReconciliation: Record<string, unknown> = { status: "deferred" };
+          try {
+            outcomeReconciliation = { status: "ok", ...(await reconcileClosedStrategyTrades(env)) };
+          } catch (error) {
+            outcomeReconciliation = {
+              status: "deferred",
+              reason: error instanceof Error ? error.message.slice(0, 120) : "outcome_reconciliation_failed"
+            };
+          }
           const strategyResults: Array<Record<string, unknown>> = [];
           for (const strategyId of getXauStrategyIds()) {
             try {
@@ -1379,7 +1474,8 @@ export default {
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
             checked_at: new Date().toISOString(),
             http_status: strategyResults.every(item => Number(item.http_status) < 500) ? 200 : 207,
-            strategies: strategyResults
+            strategies: strategyResults,
+            outcome_reconciliation: outcomeReconciliation
           }), { expirationTtl: 86400 });
         } catch (error) {
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
