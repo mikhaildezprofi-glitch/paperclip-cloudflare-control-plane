@@ -109,9 +109,7 @@ describe("Cloudflare Workers AI primary model", () => {
     }));
     const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
     const { db } = makeDb();
-    const fetchMock = stubGroq(new Response(JSON.stringify({
-      choices: [{ message: { content: JSON.stringify(approvedReview) } }]
-    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const fetchMock = stubGroq();
 
     const result = await analyzeXauUsdWithAi({
       AI, DB: db, GROQ_API_KEY: "test-groq-key"
