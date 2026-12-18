@@ -149,17 +149,18 @@ describe("Exness XAUUSD market data", () => {
       if (path.endsWith("/instruments")) return Response.json({ instruments: ["EURUSD", "XAUUSD"] });
       if (path.includes("/candles?")) {
         return Response.json({ candles: [
-          { time: "2026-12-16T15:00:00Z", bid: { open: 4000, high: 4001, low: 3999, close: 4000.5 }, ask: { open: 4000.2, high: 4001.2, low: 3999.2, close: 4000.7 } }
+          { time: "2026-12-16T15:00:00Z", tick_volume: 1234, bid: { open: 4000, high: 4001, low: 3999, close: 4000.5 }, ask: { open: 4000.2, high: 4001.2, low: 3999.2, close: 4000.7 } }
         ] });
       }
       throw new Error("unexpected_exness_request");
     }) as typeof fetch;
 
     const response = await handleExnessMarketCandles(env, new URL("https://worker.test/api/trader/market-data?timeframe=M5&count=100"));
-    const body = await response.json() as { read_only: boolean; instrument: string; quote_status: string; count: number };
+    const body = await response.json() as { read_only: boolean; instrument: string; quote_status: string; count: number; candles: Array<{ tick_volume?: number }> };
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({ read_only: true, instrument: "XAUUSD", quote_status: "historical_candles", count: 1 });
+    expect(body.candles[0].tick_volume).toBe(1234);
     expect(paths.some(path => path.includes("/instruments"))).toBe(true);
     expect(paths.some(path => path.includes("/candles?") && path.includes("instrument=XAUUSD") && path.includes("timeframe=M5"))).toBe(true);
     expect(paths.some(path => /orders|positions/.test(path))).toBe(false);
@@ -226,7 +227,7 @@ describe("Exness XAUUSD DEMO order submission", () => {
         });
       }
       if (url.endsWith("/v1/trading/accounts/123456789/snapshot")) {
-        return Response.json({ account_state: { balance: 4200 }, positions: [] });
+        return Response.json({ account_state: { balance: 4200 }, positions: [{ instrument: "EURUSD", side: "buy", volume: 0.01 }] });
       }
       if (url.endsWith("/v1/configuration/accounts/123456789/instruments/XAUUSD/conditions")) {
         return Response.json({

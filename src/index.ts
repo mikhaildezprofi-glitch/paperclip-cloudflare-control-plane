@@ -491,7 +491,9 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           open: Number(source.open),
           high: Number(source.high),
           low: Number(source.low),
-          close: Number(source.close)
+          close: Number(source.close),
+          ...(Number.isFinite(Number(c.tick_volume ?? c.tickVolume ?? c.volume)) && Number(c.tick_volume ?? c.tickVolume ?? c.volume) > 0
+            ? { tickVolume: Number(c.tick_volume ?? c.tickVolume ?? c.volume) } : {})
         };
         if (Number.isFinite(Date.parse(candle.time)) &&
             [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
