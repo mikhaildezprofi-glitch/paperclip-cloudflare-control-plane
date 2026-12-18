@@ -453,9 +453,28 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
       { timeframe: "M15", count: 100, maxAgeMs: 20 * 60 * 1000 },
       { timeframe: "H1", count: 100, maxAgeMs: 70 * 60 * 1000 }
     ] as const;
-    const marketResponses = await Promise.all(timeframes.map(({ timeframe, count }) =>
-      handleExnessMarketCandles(env, new URL(`https://paperclip.internal/api/trader/market-data?timeframe=${timeframe}&count=${count}`))
-    ));
+    // The four strategy modules run sequentially over one immutable market snapshot.
+    // Reuse M5/M15/H1 for this five-minute cycle to avoid 12 duplicate Exness candle requests.
+    const marketSnapshotKey = strategyId ? `xau:market-snapshot:${Math.floor(Date.now() / 300_000)}` : null;
+    let cachedMarketSnapshot: Record<"M5" | "M15" | "H1", Candle[]> | null = null;
+    if (marketSnapshotKey) {
+      try {
+        const cached = await env.CACHE.get(marketSnapshotKey);
+        if (cached) {
+          const parsed = JSON.parse(cached) as Record<string, unknown>;
+          if (["M5", "M15", "H1"].every(key => Array.isArray(parsed[key]) && (parsed[key] as unknown[]).length >= 60)) {
+            cachedMarketSnapshot = parsed as Record<"M5" | "M15" | "H1", Candle[]>;
+          }
+        }
+      } catch {
+        cachedMarketSnapshot = null;
+      }
+    }
+    const marketResponses = cachedMarketSnapshot
+      ? timeframes.map(config => new Response(JSON.stringify({ candles: cachedMarketSnapshot![config.timeframe] })))
+      : await Promise.all(timeframes.map(({ timeframe, count }) =>
+          handleExnessMarketCandles(env, new URL(`https://paperclip.internal/api/trader/market-data?timeframe=${timeframe}&count=${count}`))
+        ));
     const normalizedByTimeframe: Record<"M5" | "M15" | "H1", Candle[]> = { M5: [], M15: [], H1: [] };
     for (let index = 0; index < timeframes.length; index += 1) {
       const config = timeframes[index];
@@ -512,6 +531,9 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         }, 409);
       }
       normalizedByTimeframe[config.timeframe] = normalized;
+    }
+    if (marketSnapshotKey && !cachedMarketSnapshot) {
+      await env.CACHE.put(marketSnapshotKey, JSON.stringify(normalizedByTimeframe), { expirationTtl: 240 });
     }
     const normalized = normalizedByTimeframe.M5;
     const candleTime = normalized[normalized.length - 1].time;
@@ -752,6 +774,56 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (url.pathname === "/api/exness/status") {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
     return handleExnessReadOnlyStatus(env);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/ai-usage") {
+    const dayUtc = new Date().toISOString().slice(0, 10);
+    const minuteUtc = new Date().toISOString().slice(0, 16);
+    const workersUsage = await env.DB.prepare(
+      "SELECT reserved_neurons, request_count, total_prompt_chars, max_prompt_chars FROM xau_ai_usage_daily WHERE day_utc = ?"
+    ).bind(dayUtc).first<{ reserved_neurons: number; request_count: number; total_prompt_chars: number; max_prompt_chars: number }>();
+    const groqUsage = await env.DB.prepare(
+      "SELECT reserved_requests, reserved_tokens FROM xau_groq_usage_daily WHERE day_utc = ?"
+    ).bind(dayUtc).first<{ reserved_requests: number; reserved_tokens: number }>();
+    const groqMinute = await env.DB.prepare(
+      "SELECT reserved_requests FROM xau_groq_usage_minute WHERE minute_utc = ?"
+    ).bind(minuteUtc).first<{ reserved_requests: number }>();
+    const neurons = Number(workersUsage?.reserved_neurons ?? 0);
+    const aiCalls = Number(workersUsage?.request_count ?? 0);
+    const avgNeurons = aiCalls > 0 ? neurons / aiCalls : null;
+    const groqRequests = Number(groqUsage?.reserved_requests ?? 0);
+    const groqTokens = Number(groqUsage?.reserved_tokens ?? 0);
+    return json({
+      day_utc: dayUtc,
+      reset_at_utc: dayUtc + "T24:00:00Z",
+      cloudflare_workers_ai: {
+        model: "@cf/zai-org/glm-4.7-flash",
+        free_account_allocation_neurons: 10000,
+        paperclip_daily_ceiling_neurons: 8000,
+        protected_account_reserve_neurons: 2000,
+        reserved_neurons: neurons,
+        remaining_paperclip_neurons: Math.max(0, 8000 - neurons),
+        reserved_requests: aiCalls,
+        average_reserved_neurons_per_request: avgNeurons,
+        average_prompt_chars: aiCalls > 0 ? Number(workersUsage?.total_prompt_chars ?? 0) / aiCalls : null,
+        max_prompt_chars: Number(workersUsage?.max_prompt_chars ?? 0),
+        estimated_additional_requests_at_current_average: avgNeurons && avgNeurons > 0
+          ? Math.floor(Math.max(0, 8000 - neurons) / avgNeurons) : null
+      },
+      groq: {
+        model: "openai/gpt-oss-20b",
+        daily_request_ceiling: 80,
+        daily_estimated_token_ceiling: 150000,
+        minute_request_ceiling: 8,
+        reserved_requests: groqRequests,
+        remaining_daily_requests: Math.max(0, 80 - groqRequests),
+        reserved_estimated_tokens: groqTokens,
+        remaining_estimated_tokens: Math.max(0, 150000 - groqTokens),
+        reserved_requests_this_minute: Number(groqMinute?.reserved_requests ?? 0),
+        remaining_requests_this_minute: Math.max(0, 8 - Number(groqMinute?.reserved_requests ?? 0))
+      },
+      accounting: "conservative_reservations_not_provider_billing"
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/api/trader/status") {

@@ -114,14 +114,18 @@ async function reserveDailyNeuronBudget(db: D1Database, prompt: string): Promise
   const dayUtc = new Date().toISOString().slice(0, 10);
   try {
     const row = await db.prepare(
-      `INSERT INTO xau_ai_usage_daily (day_utc, reserved_neurons, updated_at)
-       VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      `INSERT INTO xau_ai_usage_daily
+         (day_utc, reserved_neurons, request_count, total_prompt_chars, max_prompt_chars, updated_at)
+       VALUES (?, ?, 1, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
        ON CONFLICT(day_utc) DO UPDATE SET
          reserved_neurons = xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons,
+         request_count = xau_ai_usage_daily.request_count + 1,
+         total_prompt_chars = xau_ai_usage_daily.total_prompt_chars + excluded.total_prompt_chars,
+         max_prompt_chars = MAX(xau_ai_usage_daily.max_prompt_chars, excluded.max_prompt_chars),
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons <= ?
        RETURNING reserved_neurons`
-    ).bind(dayUtc, reservation, DAILY_NEURON_BUDGET)
+    ).bind(dayUtc, reservation, prompt.length, prompt.length, DAILY_NEURON_BUDGET)
       .first<{ reserved_neurons: number }>();
     if (!row) throw new Error("workers_ai_daily_budget_exhausted");
   } catch (error) {
@@ -194,7 +198,38 @@ async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string, model =
     }
   }
 }
-async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
+async function reserveDailyGroqBudget(db: D1Database, prompt: string): Promise<void> {
+  // One character per token is deliberately conservative for mixed Russian/JSON prompts.
+  // Keep 20% request headroom and 25% token headroom below the published free-tier ceiling.
+  const estimatedTokens = prompt.length + 192;
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  const daily = await db.prepare(
+    `INSERT INTO xau_groq_usage_daily (day_utc, reserved_requests, reserved_tokens, updated_at)
+     VALUES (?, 1, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+     ON CONFLICT(day_utc) DO UPDATE SET
+       reserved_requests = xau_groq_usage_daily.reserved_requests + 1,
+       reserved_tokens = xau_groq_usage_daily.reserved_tokens + excluded.reserved_tokens,
+       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE xau_groq_usage_daily.reserved_requests + 1 <= 80
+       AND xau_groq_usage_daily.reserved_tokens + excluded.reserved_tokens <= 150000
+     RETURNING reserved_requests`
+  ).bind(dayUtc, estimatedTokens).first<{ reserved_requests: number }>();
+  if (!daily) throw new Error("groq_daily_budget_exhausted");
+  const minuteUtc = new Date().toISOString().slice(0, 16);
+  const minute = await db.prepare(
+    `INSERT INTO xau_groq_usage_minute (minute_utc, reserved_requests, updated_at)
+     VALUES (?, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+     ON CONFLICT(minute_utc) DO UPDATE SET
+       reserved_requests = xau_groq_usage_minute.reserved_requests + 1,
+       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE xau_groq_usage_minute.reserved_requests + 1 <= 8
+     RETURNING reserved_requests`
+  ).bind(minuteUtc).first<{ reserved_requests: number }>();
+  if (!minute) throw new Error("groq_minute_budget_exhausted");
+}
+
+async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Promise<string> {
+  await reserveDailyGroqBudget(db, prompt);
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
@@ -202,6 +237,7 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
       model: "openai/gpt-oss-20b",
       temperature: 0.1,
       include_reasoning: false,
+      max_completion_tokens: 192,
       messages: [{ role: "user", content: prompt + "\n\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
     }),
     signal: AbortSignal.timeout(25000)
@@ -223,11 +259,12 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
 
 async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string, prompt: string): Promise<{ content: string; model: string }> {
   try {
-    return { content: await groqGenerate(apiKey, prompt), model: "openai/gpt-oss-20b" };
+    return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     // Only a provider rate-limit response activates the independent model fallback.
-    if (!/^groq_http_429(?:_|$)/.test(reason)) throw error;
+    if (!/^groq_http_429(?:_|$)/.test(reason) &&
+        reason !== "groq_daily_budget_exhausted" && reason !== "groq_minute_budget_exhausted") throw error;
     // Reserve the fallback inference against the same hard daily free-neuron budget.
     await reserveDailyNeuronBudget(db, prompt);
     const content = await workersAiGenerate(ai, db, prompt, REVIEW_FALLBACK_MODEL);
