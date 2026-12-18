@@ -93,7 +93,7 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.consensus).toBe(false);
     expect(result.timeframeAlignment).toMatchObject({ aligned: false, h1: "bullish", m15: "bullish", required: "neutral" });
     expect(result.models.primary).toBe("@cf/zai-org/glm-4.7-flash");
-    expect(result.models.reviewer).toBe("skipped_no_trade_candidate");
+    expect(result.models.reviewer).toBe("skipped_non_actionable_candidate");
   });
 
   it("blocks a BUY signal when H1 and M15 do not both confirm bullish direction", async () => {
@@ -112,7 +112,7 @@ describe("Cloudflare Workers AI primary model", () => {
     }));
     const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
     const { db } = makeDb();
-    stubGroq(new Response(JSON.stringify({
+    const fetchMock = stubGroq(new Response(JSON.stringify({
       choices: [{ message: { content: JSON.stringify(approvedReview) } }]
     }), { status: 200, headers: { "content-type": "application/json" } }));
 
@@ -125,6 +125,8 @@ describe("Cloudflare Workers AI primary model", () => {
       aligned: false, h1: "bearish", m15: "bullish", required: "bullish"
     });
     expect(result.consensus).toBe(false);
+    expect(result.review.side).toBe("HOLD");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("converts malformed SELL levels into a safe HOLD instead of failing the scheduler cycle", async () => {
