@@ -630,7 +630,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
     if ((signalInsert.meta.changes ?? 0) === 0) {
-      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? AND strategy_id = ? LIMIT 1").bind(candleTime, strategyKey).first<{ id: string; status: string }>();
       return json({ signal_id: saved?.id ?? null, already_processed: true, status: saved?.status ?? "UNKNOWN", mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
     }
 
@@ -716,6 +716,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
       models: analysis.models,
       status
     }, 201);
+}
 
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   // Exness exposes only a read-only, sanitized connection check. It does not
