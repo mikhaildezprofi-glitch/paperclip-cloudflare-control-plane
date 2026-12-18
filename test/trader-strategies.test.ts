@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateXauStrategies, getXauStrategyIds, type StrategyCandidate } from "../src/trader/strategies";
+import { evaluateXauStrategies, getXauStrategyIds, rotateXauStrategyIds, type StrategyCandidate } from "../src/trader/strategies";
 import type { Candle } from "../src/trader/analysis";
 
 function candlesFromCloses(closes: number[], tickVolume = true): Candle[] {
