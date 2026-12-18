@@ -1,4 +1,5 @@
 import { buildTechnicalSnapshot, type Candle } from "./analysis";
+import type { StrategyCandidate } from "./strategies";
 
 export interface AiTraderEnv {
   AI?: Ai;
@@ -239,7 +240,7 @@ export interface MultiTimeframeCandles {
   H1: Candle[];
 }
 
-export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], higherTimeframes: MultiTimeframeCandles): Promise<{
+export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], higherTimeframes: MultiTimeframeCandles, strategyCandidate?: StrategyCandidate): Promise<{
   idea: AiTradeIdea;
   review: AiReview;
   consensus: boolean;
@@ -283,6 +284,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
     ohlc_h1: higherTimeframes.H1.slice(-2).map(c => [
       Math.floor(Date.parse(c.time) / 60_000), c.open, c.high, c.low, c.close
     ]),
+    strategy_candidate: strategyCandidate ?? null,
     constraints: {
       account_currency: "USD",
       account_mode: "DEMO_ONLY",
@@ -293,14 +295,39 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
       no_trade_if_uncertain: true
     }
   });
-  const primaryPrompt = `Анализируй XAUUSD по трём ТФ: H1 — направление, M15 — подтверждение сетапа, M5 — точка входа. BUY разрешён только при bullish H1 и M15; SELL — только при bearish H1 и M15. При конфликте или неясности верни HOLD. Используй только переданные OHLC и индикаторы, не выдумывай новости/котировки/стакан. Контртренд запрещён без явного разворота последних свечей; RSI сам по себе разворот не подтверждает. RR = |TP-entry|/|entry-SL| должен быть не ниже 1.5, TP искусственно не растягивай. BUY: SL < entry < TP; SELL: TP < entry < SL. Только DEMO, без обещаний прибыли. Верни только JSON по схеме: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"кратко","invalidation":"кратко"}. OHLC — массивы [unix_minute,open,high,low,close], от старых к новым. Индикаторы рассчитаны по 100 свечам каждого ТФ. Данные: ${context}`;
-  await reserveDailyNeuronBudget(env.DB, primaryPrompt);
-  const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
+  const strategyPromptRule = strategyCandidate
+    ? strategyCandidate.strategyId === "rsi_mean_reversion"
+      ? "Проверь RSI mean-reversion кандидат. Контртренд допустим только потому, что модуль подтвердил ADX(14)<25 и возврат RSI через 30/70. Не требуй совпадения EMA H1/M15; проверь, не направленный ли рынок вопреки ADX. Не меняй сторону и уровни кандидата."
+      : "Проверь независимый кандидат стратегии " + strategyCandidate.strategyId + ". Не меняй сторону и уровни кандидата. Не требуй сигналов других модулей."
+    : "BUY разрешён только при bullish H1 и M15; SELL — только при bearish H1 и M15.";
+  const primaryPrompt = `Анализируй XAUUSD по H1/M15/M5. ${strategyPromptRule} При слабом подтверждении верни HOLD. Используй только OHLC и индикаторы. RSI сам по себе не доказывает разворот. RR не ниже 1.5. BUY: SL < entry < TP; SELL: TP < entry < SL. Только DEMO. Верни только JSON: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"кратко","invalidation":"кратко"}. Данные: ${context}`;
 
-  const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD в трёхуровневой схеме H1 → M15 → M5. Проверь, что H1 задаёт направление, M15 подтверждает сетап, а M5 даёт точку входа. BUY разрешён только при bullish H1 и M15; SELL только при bearish H1 и M15. При конфликте старших таймфреймов отклоняй сигнал. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
+  await reserveDailyNeuronBudget(env.DB, primaryPrompt);
+  let idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
+  if (strategyCandidate) {
+    if (idea.side !== strategyCandidate.side || idea.confidence < 0.7) {
+      idea = {
+        side: "HOLD", confidence: 0, entryPrice: null, stopLossPrice: null, takeProfitPrice: null,
+        rationale: "AI не подтвердил сторону/качество независимого кандидата стратегии.",
+        invalidation: "strategy_candidate_not_confirmed"
+      };
+    } else {
+      idea = {
+        ...idea,
+        side: strategyCandidate.side,
+        entryPrice: strategyCandidate.entryPrice,
+        stopLossPrice: strategyCandidate.stopLossPrice,
+        takeProfitPrice: strategyCandidate.takeProfitPrice,
+        confidence: Math.min(idea.confidence, strategyCandidate.confidence)
+      };
+    }
+  }
+
+  const reviewPrompt = `Ты независимый риск-рецензент XAUUSD. ${strategyPromptRule} Не повторяй решение первой модели автоматически. Самостоятельно проверь данные, сторону, уровни и reward/risk. Для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. RR от 1.5 допустим. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
+
   const requiredTrend = idea.side === "BUY" ? "bullish" : idea.side === "SELL" ? "bearish" : "neutral";
-  const timeframeAligned = idea.side !== "HOLD" &&
-    technicalH1.trend === requiredTrend && technicalM15.trend === requiredTrend;
+  const timeframeAligned = idea.side !== "HOLD" && (strategyCandidate?.strategyId === "rsi_mean_reversion" ||
+    (technicalH1.trend === requiredTrend && technicalM15.trend === requiredTrend));
   // HOLD, low-confidence and timeframe-conflicted ideas cannot reach consensus.
   // Skip the scarce independent request for these non-actionable outcomes.
   const reviewEligible = idea.side !== "HOLD" && timeframeAligned && idea.confidence >= 0.7;
@@ -312,7 +339,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
     aligned: timeframeAligned,
     h1: technicalH1.trend,
     m15: technicalM15.trend,
-    required: requiredTrend
+    required: strategyCandidate?.strategyId === "rsi_mean_reversion" ? "range_regime_adx_below_25" : requiredTrend
   };
   const consensus = idea.side !== "HOLD" &&
     timeframeAlignment.aligned &&

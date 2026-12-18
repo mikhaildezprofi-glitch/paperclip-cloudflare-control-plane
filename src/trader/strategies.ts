@@ -194,7 +194,7 @@ function evaluateVwap(c: Candle[]): StrategyCandidate | null {
   const ema20 = ema(c.map(x => x.close), 20);
   if (ema20 === null) return null;
   if (last.close > vwap + 0.25 * atrNow && previous.close <= vwap && last.close > ema20) {
-    return makeCandidate("tick_vwap_breakout", "BUY", c, atrNow, 1.2, 1.9, 0.68, "Tick-volume-weighted VWAP reclaim with positive EMA20 momentum.");
+    return makeCandidate("tick_vwap_breakout", "BUY", c, atrNow, 1.2, 1.9, 0.72, "Tick-volume-weighted VWAP reclaim with positive EMA20 momentum.");
   }
   if (last.close < vwap - 0.25 * atrNow && previous.close >= vwap && last.close < ema20) {
     return makeCandidate("tick_vwap_breakout", "SELL", c, atrNow, 1.2, 1.9, 0.68, "Tick-volume-weighted VWAP loss with negative EMA20 momentum.");
@@ -213,7 +213,7 @@ function evaluateRsi(c: Candle[]): StrategyCandidate | null {
   // Mean reversion is disabled in strongly directional conditions.
   if (adx >= 25) return null;
   if (previousRsi < 30 && currentRsi >= 30) {
-    return makeCandidate("rsi_mean_reversion", "BUY", c, atrNow, 1.5, 2.25, 0.66, "RSI crossed back above 30; ADX confirms a non-trending regime.");
+    return makeCandidate("rsi_mean_reversion", "BUY", c, atrNow, 1.5, 2.25, 0.72, "RSI crossed back above 30; ADX confirms a non-trending regime.");
   }
   if (previousRsi > 70 && currentRsi <= 70) {
     return makeCandidate("rsi_mean_reversion", "SELL", c, atrNow, 1.5, 2.25, 0.66, "RSI crossed back below 70; ADX confirms a non-trending regime.");
