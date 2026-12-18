@@ -524,7 +524,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
       const evaluation = evaluateXauStrategies(normalized).find(item => item.strategyId === strategyId);
       strategyCandidate = evaluation?.candidate ?? undefined;
       await env.DB.prepare(
-        "INSERT INTO xau_strategy_signal_log (id, strategy_id, candle_time, side, entry_price, stop_loss_price, take_profit_price, confidence, reward_risk, status, rationale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(strategy_id, candle_time) DO UPDATE SET side = excluded.side, entry_price = excluded.entry_price, stop_loss_price = excluded.stop_loss_price, take_profit_price = excluded.take_profit_price, confidence = excluded.confidence, reward_risk = excluded.reward_risk, status = CASE WHEN xau_strategy_signal_log.status IN ('DEMO_CONFIRMED', 'DEMO_PENDING') THEN xau_strategy_signal_log.status ELSE excluded.status END, rationale = excluded.rationale"
+        "INSERT INTO xau_strategy_signal_log (id, strategy_id, candle_time, side, entry_price, stop_loss_price, take_profit_price, confidence, reward_risk, status, rationale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(strategy_id, candle_time) DO UPDATE SET side = excluded.side, entry_price = excluded.entry_price, stop_loss_price = excluded.stop_loss_price, take_profit_price = excluded.take_profit_price, confidence = excluded.confidence, reward_risk = excluded.reward_risk, status = CASE WHEN xau_strategy_signal_log.ai_signal_id IS NOT NULL THEN xau_strategy_signal_log.status ELSE excluded.status END, rationale = excluded.rationale"
       ).bind(
         makeId(), strategyId, candleTime, strategyCandidate?.side ?? "HOLD",
         strategyCandidate?.entryPrice ?? null, strategyCandidate?.stopLossPrice ?? null,
@@ -600,7 +600,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         riskAssessment = assessXauUsdRisk({
           balanceUsd, dailyNetPnlUsd, openPositions, side: idea.side, entryPrice, stopLossPrice,
           spreadPrice, maxSpreadPrice: 0.3, slippagePrice: 0.1, commissionPerLotUsd,
-          instrument: { volumeMin, volumeMax, volumeStep, contractSize }, preferredVolumeLots: 0.01
+          instrument: { volumeMin, volumeMax, volumeStep, contractSize }
         });
       }
       if (riskAssessment.allowed) {
@@ -786,6 +786,18 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       "SELECT st.strategy_id, st.enabled, COUNT(log.id) AS evaluated_candles, SUM(CASE WHEN log.status != 'NO_SETUP' THEN 1 ELSE 0 END) AS candidates, SUM(CASE WHEN log.status IN ('AI_APPROVED', 'DEMO_PENDING', 'DEMO_CONFIRMED') THEN 1 ELSE 0 END) AS ai_approved, SUM(CASE WHEN orders.status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders, SUM(CASE WHEN orders.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_orders, SUM(CASE WHEN log.outcome_r IS NOT NULL THEN 1 ELSE 0 END) AS closed_trades, AVG(log.outcome_r) AS average_r, SUM(log.net_pnl_usd) AS net_pnl_usd FROM xau_strategy_state st LEFT JOIN xau_strategy_signal_log log ON log.strategy_id = st.strategy_id LEFT JOIN xau_demo_orders orders ON orders.id = log.demo_order_id GROUP BY st.strategy_id, st.enabled ORDER BY st.strategy_id"
     ).all();
     return json({ strategies: result.results ?? [] });
+  }
+
+  if (request.method === "PATCH" && url.pathname.startsWith("/api/trader/strategies/")) {
+    const strategyId = url.pathname.slice("/api/trader/strategies/".length);
+    if (!getXauStrategyIds().includes(strategyId as XauStrategyId)) return json({ error: "unknown_strategy" }, 404);
+    const body = await readJson(request);
+    if (typeof body?.enabled !== "boolean") return json({ error: "enabled_boolean_required" }, 400);
+    const result = await env.DB.prepare(
+      "UPDATE xau_strategy_state SET enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE strategy_id = ?"
+    ).bind(body.enabled ? 1 : 0, strategyId).run();
+    if ((result.meta.changes ?? 0) !== 1) return json({ error: "strategy_state_not_found" }, 404);
+    return json({ strategy_id: strategyId, enabled: body.enabled });
   }
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
