@@ -239,18 +239,24 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.consensus).toBe(false);
   });
 
-  it("fails closed when the independent Groq reviewer is unavailable", async () => {
+  it("uses a separately budgeted Workers AI model when Groq is rate-limited", async () => {
     const AI = makeAi();
-    const { db } = makeDb();
+    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(idea) } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(review) } }] });
+    const { db, bind } = makeDb();
     const fetchMock = stubGroq(new Response("rate limited", { status: 429 }));
 
-    await expect(analyzeXauUsdWithAi({
-      AI,
-      DB: db,
-      GROQ_API_KEY: "test-groq-key"
-    }, candles, higherTimeframes)).rejects.toThrow("groq_http_429");
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles, higherTimeframes);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(AI.run).toHaveBeenCalledTimes(2);
+    expect(AI.run.mock.calls[1][0]).toBe("@cf/meta/llama-3.1-8b-instruct");
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(result.review.side).toBe("HOLD");
+    expect(result.models.reviewer).toBe("@cf/meta/llama-3.1-8b-instruct");
+    expect(result.consensus).toBe(false);
   });
 
   it("includes only sanitized Groq error metadata for provider-side 400 diagnostics", async () => {
