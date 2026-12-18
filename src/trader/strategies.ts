@@ -174,8 +174,8 @@ function evaluateDonchian(c: Candle[]): StrategyCandidate | null {
   const upper = Math.max(...prior.map(x => x.high));
   const lower = Math.min(...prior.map(x => x.low));
   const last = c.at(-1)!;
-  if (last.close > upper) return makeCandidate("donchian_breakout", "BUY", c, atrNow, 1.5, 2.5, 0.7, "Closed candle broke above the prior 20-candle Donchian high.");
-  if (last.close < lower) return makeCandidate("donchian_breakout", "SELL", c, atrNow, 1.5, 2.5, 0.7, "Closed candle broke below the prior 20-candle Donchian low.");
+  if (last.close > upper && c.at(-2)!.close <= upper) return makeCandidate("donchian_breakout", "BUY", c, atrNow, 1.5, 2.5, 0.7, "Closed candle broke above the prior 20-candle Donchian high.");
+  if (last.close < lower && c.at(-2)!.close >= lower) return makeCandidate("donchian_breakout", "SELL", c, atrNow, 1.5, 2.5, 0.7, "Closed candle broke below the prior 20-candle Donchian low.");
   return null;
 }
 
