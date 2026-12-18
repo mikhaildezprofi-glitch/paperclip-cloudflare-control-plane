@@ -61,7 +61,7 @@ function stubGroq(response = new Response(JSON.stringify({
 }
 
 describe("Cloudflare Workers AI primary model", () => {
-  it("uses GLM-4.7-Flash JSON mode and keeps Groq as independent reviewer", async () => {
+  it("skips Groq when GLM-4.7-Flash returns HOLD", async () => {
     const AI = makeAi();
     const { db, bind } = makeDb();
     const fetchMock = stubGroq();
@@ -87,19 +87,14 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), 8000);
     const reservedNeurons = bind.mock.calls[0][1] as number;
     expect(reservedNeurons).toBeLessThanOrEqual(25);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const reviewRequest = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-    expect(reviewRequest.messages[0].content).toContain("для SELL корректно TP < entry < SL");
-    expect(reviewRequest.messages[0].content).toContain("reward/risk");
-    expect(reviewRequest.messages[0].content).toContain("Верни только один валидный JSON-объект");
-    expect(reviewRequest.include_reasoning).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(reviewRequest).not.toHaveProperty("response_format");
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
     expect(result.timeframeAlignment).toMatchObject({ aligned: false, h1: "bullish", m15: "bullish", required: "neutral" });
     expect(result.models.primary).toBe("@cf/zai-org/glm-4.7-flash");
-    expect(result.models.reviewer).toBe("openai/gpt-oss-20b");
+    expect(result.models.reviewer).toBe("skipped_no_trade_candidate");
   });
 
   it("blocks a BUY signal when H1 and M15 do not both confirm bullish direction", async () => {
@@ -153,7 +148,7 @@ describe("Cloudflare Workers AI primary model", () => {
       invalidation: "invalid_model_directional_levels"
     });
     expect(result.consensus).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("converts malformed BUY levels into a safe HOLD without changing model prices", async () => {
@@ -175,7 +170,7 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.idea.stopLossPrice).toBeNull();
     expect(result.idea.takeProfitPrice).toBeNull();
     expect(result.consensus).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("blocks inference before calling Workers AI when the daily reservation budget is exhausted", async () => {
@@ -234,15 +229,19 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(AI.run).toHaveBeenCalledTimes(2);
     expect(AI.run.mock.calls[1][1].messages[1].content).toContain("ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ JSON");
     expect(bind).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(result.idea.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
   });
 
-  it("uses a separately budgeted Workers AI model when Groq is rate-limited", async () => {
-    const AI = makeAi();
-    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(idea) } }] })
-      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(review) } }] });
+  it("uses a separately budgeted Workers AI model when Groq is rate-limited for a trade candidate", async () => {
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "M5 pullback entry", invalidation: "Close below support"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
+    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(review) } }] });
     const { db, bind } = makeDb();
     const fetchMock = stubGroq(new Response("rate limited", { status: 429 }));
 
