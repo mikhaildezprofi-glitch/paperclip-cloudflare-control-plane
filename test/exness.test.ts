@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleExnessMarketCandles, handleExnessReadOnlyStatus, isExnessTradingFullAccessConfirmed, submitDemoXauPosition } from "../src/exness";
+import { handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, isExnessTradingFullAccessConfirmed, submitDemoXauPosition } from "../src/exness";
 
 const originalFetch = globalThis.fetch;
 
@@ -179,6 +179,66 @@ describe("Exness XAUUSD market data", () => {
   });
 });
 
+
+describe("Exness DEMO readiness with concurrent positions", () => {
+  it("keeps the account ready when another DEMO position is already open", async () => {
+    const key = await makeSigningKey();
+    const env = {
+      ...makeEnv(key.pem),
+      EXNESS_TRADING_FULL_ACCESS_CONFIRMED: "true"
+    };
+    const socket = {
+      accept: vi.fn(),
+      binaryType: "arraybuffer",
+      close: vi.fn(),
+      send: vi.fn(),
+      addEventListener: vi.fn((type: string, listener: (event: { data: string }) => void) => {
+        if (type === "message") queueMicrotask(() => listener({ data: JSON.stringify({
+          instrument: "XAUUSD", bid: 3700, ask: 3700.2, timestamp: new Date().toISOString()
+        }) }));
+      })
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v1/server-events/accounts/123456789/ws/ticks")) {
+        return { status: 101, webSocket: socket } as unknown as Response;
+      }
+      if (url.includes("/v1/trading/access-point")) {
+        return Response.json({ account_id: "123456789", access_point: "https://trading.exness.com" });
+      }
+      if (url.endsWith("/v1/configuration/accounts/123456789/account")) {
+        return Response.json({
+          account_id: "123456789", is_demo: true,
+          settings: { currency: "USD", account_status: "active", trade_mode: "enabled" }
+        });
+      }
+      if (url.endsWith("/v1/trading/accounts/123456789/snapshot")) {
+        return Response.json({
+          account_state: { balance: 4200, equity: 4200 },
+          positions: [{ instrument: "XAUUSD", state: "open", volume: "0.01" }]
+        });
+      }
+      if (url.endsWith("/v1/configuration/accounts/123456789/instruments/XAUUSD/conditions")) {
+        return Response.json({
+          instrument: "XAUUSD", trade_mode: "enabled", volume_min: 0.01,
+          volume_max: 100, volume_step: 0.01, contract_size: 100,
+          commission_settings: { commission_value: { amount: 0, currency: "USD" }, commission_type: "per_lot_per_side" }
+        });
+      }
+      if (url.includes("/v1/history/accounts/123456789/deals?")) return Response.json({ items: [] });
+      throw new Error("unexpected_exness_request: " + url);
+    }) as typeof fetch;
+
+    const response = await handleExnessDemoReadiness(env);
+    const body = await response.json() as { ready_for_demo_order: boolean; open_positions: number; blockers: string[] };
+
+    expect(response.status).toBe(200);
+    expect(body.ready_for_demo_order).toBe(true);
+    expect(body.open_positions).toBe(1);
+    expect(body.blockers).not.toContain("open_positions_present");
+    expect(socket.accept).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("Exness Trading Full permission attestation", () => {
   it("accepts only an explicit protected Worker confirmation", () => {
