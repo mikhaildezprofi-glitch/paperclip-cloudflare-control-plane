@@ -248,6 +248,7 @@ export interface DemoXauOrderResult {
     "BLOCKED_POSITION" | "BLOCKED_INSTRUMENT" | "BLOCKED_PRICE" | "BLOCKED_PERMISSION" |
     "PENDING" | "CONFIRMED" | "REJECTED" | "FAILED" | "UNKNOWN";
   operationId?: string;
+  positionId?: string;
   idempotencyKey: string;
   errorCode?: number;
   errorMessage?: string;
@@ -255,6 +256,39 @@ export interface DemoXauOrderResult {
   stopLossPrice?: number;
   takeProfitPrice?: number;
   liveTickTimestamp?: string;
+}
+
+export async function getExnessStrategyReconciliationData(env: ExnessEnv, from: string): Promise<{ openPositionIds: string[]; deals: JsonObject[] }> {
+  const fromTime = Date.parse(from);
+  if (!Number.isFinite(fromTime) || fromTime >= Date.now()) throw new Error("invalid_history_from");
+  const connection = await resolveExnessConnection(env);
+  const snapshot = await fetchSignedJson(
+    connection.accessPoint,
+    "/v1/trading/accounts/" + connection.accountId + "/snapshot",
+    connection.apiKey,
+    connection.signingKey
+  );
+  const positions = Array.isArray(snapshot.positions) ? snapshot.positions as JsonObject[] : null;
+  if (!positions) throw new Error("exness_positions_snapshot_unavailable");
+  const openPositionIds = positions
+    .filter(position => position.state === "open" && typeof position.position_id === "string")
+    .map(position => String(position.position_id));
+  const deals: JsonObject[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page += 1) {
+    const params = cursor
+      ? new URLSearchParams({ cursor, limit: "200" })
+      : new URLSearchParams({ from: new Date(fromTime).toISOString(), to: new Date().toISOString(), limit: "200", instrument: "XAUUSD" });
+    const path = "/v1/history/accounts/" + connection.accountId + "/deals?" + params.toString();
+    const response = await fetchSignedJson(connection.accessPoint, path, connection.apiKey, connection.signingKey);
+    const items = Array.isArray(response.items) ? response.items as JsonObject[] : null;
+    if (!items) throw new Error("exness_deals_history_schema_unrecognized");
+    deals.push(...items);
+    const next = typeof response.next_cursor === "string" && response.next_cursor ? response.next_cursor : null;
+    if (!next) return { openPositionIds, deals };
+    cursor = next;
+  }
+  throw new Error("exness_deals_history_page_limit_exceeded");
 }
 
 export async function getExnessOperationStatus(env: ExnessEnv, operationId: string): Promise<JsonObject> {
@@ -385,6 +419,8 @@ export async function submitDemoXauPosition(
       take_profit_price: target.toFixed(digits),
       comment: "Paperclip XAUUSD DEMO"
     };
+    const submittedAt = Date.now();
+    const initialPositionIds = new Set(positions.filter(position => typeof position.position_id === "string").map(position => String(position.position_id)));
     const acknowledgement = await signedPostJson(connection.accessPoint, path, connection.apiKey, connection.signingKey, body, idempotencyKey);
     const operationId = String(acknowledgement.operation_id ?? "");
     if (!/^[0-9]{1,20}$/.test(operationId) || String(acknowledgement.status).toLowerCase() !== "accepted") {
@@ -398,7 +434,25 @@ export async function submitDemoXauPosition(
         connection.signingKey
       );
       const status = String(operation.status).toLowerCase();
-      if (status === "confirmed") return { status: "CONFIRMED", operationId, idempotencyKey, ...orderMeta };
+      if (status === "confirmed") {
+        let positionId: string | undefined;
+        try {
+          const after = await fetchSignedJson(connection.accessPoint, snapshotPath, connection.apiKey, connection.signingKey);
+          const afterPositions = Array.isArray(after.positions) ? after.positions as JsonObject[] : [];
+          const matches = afterPositions.filter(position =>
+            typeof position.position_id === "string" &&
+            !initialPositionIds.has(String(position.position_id)) &&
+            position.instrument === "XAUUSD" &&
+            position.direction === input.side.toLowerCase() &&
+            Math.abs(Number(position.initial_volume ?? position.volume) - input.volumeLots) <= 1e-8 &&
+            Date.parse(String(position.create_time ?? "")) >= submittedAt - 30_000
+          );
+          if (matches.length === 1) positionId = String(matches[0].position_id);
+        } catch {
+          // Confirmation is authoritative; position attribution can be retried later.
+        }
+        return { status: "CONFIRMED", operationId, ...(positionId ? { positionId } : {}), idempotencyKey, ...orderMeta };
+      }
       if (status === "rejected") return { status: "REJECTED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? ""), ...orderMeta };
       if (status === "failed") return { status: "FAILED", operationId, idempotencyKey, errorCode: Number(operation.error_code), errorMessage: String(operation.error_message ?? ""), ...orderMeta };
     } catch {
