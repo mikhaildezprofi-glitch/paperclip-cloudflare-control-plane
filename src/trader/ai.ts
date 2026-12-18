@@ -300,7 +300,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
       ? "Проверь RSI mean-reversion кандидат. Контртренд допустим только потому, что модуль подтвердил ADX(14)<25 и возврат RSI через 30/70. Не требуй совпадения EMA H1/M15; проверь, не направленный ли рынок вопреки ADX. Не меняй сторону и уровни кандидата."
       : "Проверь независимый кандидат стратегии " + strategyCandidate.strategyId + ". Не меняй сторону и уровни кандидата. Не требуй сигналов других модулей."
     : "BUY разрешён только при bullish H1 и M15; SELL — только при bearish H1 и M15.";
-  const primaryPrompt = `Анализируй XAUUSD по H1/M15/M5. ${strategyPromptRule} При слабом подтверждении верни HOLD. Используй только OHLC и индикаторы. RSI сам по себе не доказывает разворот. RR не ниже 1.5. BUY: SL < entry < TP; SELL: TP < entry < SL. Только DEMO. Верни только JSON: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"кратко","invalidation":"кратко"}. Данные: ${context}`;
+  const primaryPrompt = `Анализируй XAUUSD по трём ТФ: H1 — направление, M15 — подтверждение сетапа, M5 — точка входа. ${strategyPromptRule} При слабом подтверждении верни HOLD. Используй только OHLC и индикаторы. RSI сам по себе не доказывает разворот. RR не ниже 1.5. BUY: SL < entry < TP; SELL: TP < entry < SL. Только DEMO. Верни только JSON: {"side":"BUY|SELL|HOLD","confidence":0..1,"entry_price":number|null,"stop_loss_price":number|null,"take_profit_price":number|null,"rationale":"кратко","invalidation":"кратко"}. Данные: ${context}`;
 
   await reserveDailyNeuronBudget(env.DB, primaryPrompt);
   let idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
