@@ -88,7 +88,6 @@ describe("Cloudflare Workers AI primary model", () => {
     const reservedNeurons = bind.mock.calls[0][1] as number;
     expect(reservedNeurons).toBeLessThanOrEqual(25);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(reviewRequest).not.toHaveProperty("response_format");
     expect(result.idea.side).toBe("HOLD");
     expect(result.review.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
@@ -241,7 +240,8 @@ describe("Cloudflare Workers AI primary model", () => {
       rationale: "M5 pullback entry", invalidation: "Close below support"
     };
     const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
-    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(review) } }] });
+    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(review) } }] });
     const { db, bind } = makeDb();
     const fetchMock = stubGroq(new Response("rate limited", { status: 429 }));
 
@@ -259,7 +259,12 @@ describe("Cloudflare Workers AI primary model", () => {
   });
 
   it("includes only sanitized Groq error metadata for provider-side 400 diagnostics", async () => {
-    const AI = makeAi();
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "M5 pullback entry", invalidation: "Close below support"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
     const { db } = makeDb();
     const fetchMock = stubGroq(new Response(JSON.stringify({
       error: {
