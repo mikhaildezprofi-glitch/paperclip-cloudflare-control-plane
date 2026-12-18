@@ -102,9 +102,6 @@ describe("Cloudflare Workers AI primary model", () => {
       stop_loss_price: 4004, take_profit_price: 4016,
       rationale: "M5 pullback entry", invalidation: "Close below support"
     };
-    const approvedReview = {
-      approved: true, side: "BUY", confidence: 0.9, rationale: "Setup approved"
-    };
     const bearishH1: Candle[] = Array.from({ length: 80 }, (_, i) => ({
       time: new Date(Date.UTC(2026, 11, 15, i)).toISOString(),
       open: 4100 - i * 0.1, high: 4101 - i * 0.1,
