@@ -24,6 +24,7 @@ export interface AiReview {
 }
 
 const PRIMARY_MODEL = "@cf/zai-org/glm-4.7-flash";
+const REVIEW_FALLBACK_MODEL = "@cf/meta/llama-3.1-8b-instruct";
 const DAILY_NEURON_BUDGET = 8_000;
 const INPUT_NEURONS_PER_MILLION = 5_500;
 const OUTPUT_NEURONS_PER_MILLION = 36_400;
@@ -135,11 +136,11 @@ interface WorkersAiChatResponse {
   }>;
 }
 
-async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string): Promise<string> {
+async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string, model = PRIMARY_MODEL): Promise<string> {
   const run = async (userPrompt: string): Promise<string> => {
     let response: unknown;
     try {
-      response = await ai.run(PRIMARY_MODEL, {
+      response = await ai.run(model, {
         messages: [
           {
             role: "system",
@@ -219,6 +220,20 @@ async function groqGenerate(apiKey: string, prompt: string): Promise<string> {
   return text;
 }
 
+async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string, prompt: string): Promise<{ content: string; model: string }> {
+  try {
+    return { content: await groqGenerate(apiKey, prompt), model: "openai/gpt-oss-20b" };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    // Only a provider rate-limit response activates the independent model fallback.
+    if (!/^groq_http_429(?:_|$)/.test(reason)) throw error;
+    // Reserve the fallback inference against the same hard daily free-neuron budget.
+    await reserveDailyNeuronBudget(db, prompt);
+    const content = await workersAiGenerate(ai, db, prompt, REVIEW_FALLBACK_MODEL);
+    return { content, model: REVIEW_FALLBACK_MODEL };
+  }
+}
+
 export interface MultiTimeframeCandles {
   M15: Candle[];
   H1: Candle[];
@@ -283,10 +298,18 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
   const idea = parseIdea(extractJson(await workersAiGenerate(env.AI, env.DB, primaryPrompt)));
 
   const reviewPrompt = `Ты независимый риск-рецензент торгового сигнала XAUUSD в трёхуровневой схеме H1 → M15 → M5. Проверь, что H1 задаёт направление, M15 подтверждает сетап, а M5 даёт точку входа. BUY разрешён только при bullish H1 и M15; SELL только при bearish H1 и M15. При конфликте старших таймфреймов отклоняй сигнал. Не повторяй решение первой модели автоматически. Самостоятельно оцени OHLC, индикаторы и предложенный сигнал. ВАЖНО: для BUY корректно SL < entry < TP; для SELL корректно TP < entry < SL. Не называй эти правильные соотношения ошибкой. Рассчитай reward/risk = abs(TP-entry)/abs(entry-SL); соотношение от 1.5 и выше не отклоняй как недостаточное. Контртрендовый вход требует явного подтверждения разворота в последних свечах; перекупленность/перепроданность сама по себе не подтверждает разворот. Не выдумывай арифметические или ценовые ошибки, проверяй числа. Верни JSON: {"approved":boolean,"side":"BUY|SELL|HOLD","confidence":0..1,"rationale":"..."}. Отклоняй при слабом подтверждении, неверных уровнях, противоречии тренду или недостатке данных. Предложение: ${JSON.stringify(idea)}. Контекст: ${context}`;
-  const review = parseReview(extractJson(await groqGenerate(env.GROQ_API_KEY, reviewPrompt)));
   const requiredTrend = idea.side === "BUY" ? "bullish" : idea.side === "SELL" ? "bearish" : "neutral";
+  const timeframeAligned = idea.side !== "HOLD" &&
+    technicalH1.trend === requiredTrend && technicalM15.trend === requiredTrend;
+  // HOLD, low-confidence and timeframe-conflicted ideas cannot reach consensus.
+  // Skip the scarce independent request for these non-actionable outcomes.
+  const reviewEligible = idea.side !== "HOLD" && timeframeAligned && idea.confidence >= 0.7;
+  const reviewResult = reviewEligible
+    ? await independentReviewGenerate(env.AI, env.DB, env.GROQ_API_KEY, reviewPrompt)
+    : { content: JSON.stringify({ approved: false, side: "HOLD", confidence: 0, rationale: "Сигнал не прошёл предварительные фильтры; независимая проверка не требуется." }), model: "skipped_non_actionable_candidate" };
+  const review = parseReview(extractJson(reviewResult.content));
   const timeframeAlignment = {
-    aligned: idea.side !== "HOLD" && technicalH1.trend === requiredTrend && technicalM15.trend === requiredTrend,
+    aligned: timeframeAligned,
     h1: technicalH1.trend,
     m15: technicalM15.trend,
     required: requiredTrend
@@ -299,6 +322,6 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
     review.confidence >= 0.7;
   return {
     idea, review, consensus, technical, technicalByTimeframe, timeframeAlignment,
-    models: { primary: PRIMARY_MODEL, reviewer: "openai/gpt-oss-20b" }
+    models: { primary: PRIMARY_MODEL, reviewer: reviewResult.model }
   };
 }
