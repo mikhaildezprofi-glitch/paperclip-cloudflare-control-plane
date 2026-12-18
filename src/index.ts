@@ -777,8 +777,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (request.method === "GET" && url.pathname === "/api/trader/ai-usage") {
-    const dayUtc = new Date().toISOString().slice(0, 10);
-    const minuteUtc = new Date().toISOString().slice(0, 16);
+    const now = new Date();
+    const dayUtc = now.toISOString().slice(0, 10);
+    const minuteUtc = now.toISOString().slice(0, 16);
+    const resetAtUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
     const workersUsage = await env.DB.prepare(
       "SELECT reserved_neurons, request_count, total_prompt_chars, max_prompt_chars FROM xau_ai_usage_daily WHERE day_utc = ?"
     ).bind(dayUtc).first<{ reserved_neurons: number; request_count: number; total_prompt_chars: number; max_prompt_chars: number }>();
@@ -795,7 +797,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const groqTokens = Number(groqUsage?.reserved_tokens ?? 0);
     return json({
       day_utc: dayUtc,
-      reset_at_utc: dayUtc + "T24:00:00Z",
+      reset_at_utc: resetAtUtc,
       cloudflare_workers_ai: {
         model: "@cf/zai-org/glm-4.7-flash",
         free_account_allocation_neurons: 10000,
