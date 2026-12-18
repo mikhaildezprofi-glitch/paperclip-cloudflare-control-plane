@@ -84,7 +84,7 @@ describe("Cloudflare Workers AI primary model", () => {
       temperature: 0.1,
       max_completion_tokens: 192
     }));
-    expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), expect.any(Number), expect.any(Number), 8000);
+    expect(bind).toHaveBeenCalledWith(expect.any(String), expect.any(Number), expect.any(Number), expect.any(Number), expect.any(Number), 8000);
     const reservedNeurons = bind.mock.calls[0][1] as number;
     expect(reservedNeurons).toBeLessThanOrEqual(25);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -273,7 +273,7 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(AI.run).toHaveBeenCalledTimes(2);
     expect(AI.run.mock.calls[1][1].messages[1].content).toContain("ПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ JSON");
     expect(bind).toHaveBeenCalledTimes(2);
-    expect(bind.mock.calls[0]).toHaveLength(5);
+    expect(bind.mock.calls[0]).toHaveLength(6);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.idea.side).toBe("HOLD");
     expect(result.consensus).toBe(false);
@@ -298,10 +298,11 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(AI.run).toHaveBeenCalledTimes(2);
     expect(AI.run.mock.calls[1][0]).toBe("@cf/meta/llama-3.1-8b-instruct");
-    expect(bind).toHaveBeenCalledTimes(4);
+    expect(bind).toHaveBeenCalledTimes(5);
     expect(bind.mock.calls[1][1]).toBeGreaterThan(192);
     expect(bind.mock.calls[2]).toHaveLength(1);
-    expect(bind.mock.calls[3]).toHaveLength(5);
+    expect(bind.mock.calls[3]).toHaveLength(8);
+    expect(bind.mock.calls[4]).toHaveLength(6);
     expect(result.review.side).toBe("HOLD");
     expect(result.models.reviewer).toBe("@cf/meta/llama-3.1-8b-instruct");
     expect(result.consensus).toBe(false);
