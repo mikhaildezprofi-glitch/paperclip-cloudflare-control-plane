@@ -4,7 +4,6 @@ export interface Candle {
   high: number;
   low: number;
   close: number;
-  tickVolume?: number;
 }
 
 export interface TechnicalSnapshot {

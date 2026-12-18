@@ -153,7 +153,7 @@ function evaluateKeltner(c: Candle[]): StrategyCandidate | null {
   const width = bollingerWidth(closes.slice(0, -1));
   if (atrNow === null || mid === null || width === null) return null;
   // A squeeze is a Bollinger envelope narrower than the Keltner envelope.
-  const compressed = width < 4 * atrNow;
+  const compressed = width < 3 * atrNow;
   if (!compressed) return null;
   const upper = mid + 1.5 * atrNow;
   const lower = mid - 1.5 * atrNow;
