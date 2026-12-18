@@ -868,8 +868,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const minuteUtc = now.toISOString().slice(0, 16);
     const resetAtUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
     const workersUsage = await env.DB.prepare(
-      "SELECT reserved_neurons, request_count, total_prompt_chars, max_prompt_chars FROM xau_ai_usage_daily WHERE day_utc = ?"
-    ).bind(dayUtc).first<{ reserved_neurons: number; request_count: number; total_prompt_chars: number; max_prompt_chars: number }>();
+      "SELECT reserved_neurons, tracked_reserved_neurons, request_count, total_prompt_chars, max_prompt_chars FROM xau_ai_usage_daily WHERE day_utc = ?"
+    ).bind(dayUtc).first<{ reserved_neurons: number; tracked_reserved_neurons: number; request_count: number; total_prompt_chars: number; max_prompt_chars: number }>();
     const groqUsage = await env.DB.prepare(
       "SELECT reserved_requests, reserved_tokens FROM xau_groq_usage_daily WHERE day_utc = ?"
     ).bind(dayUtc).first<{ reserved_requests: number; reserved_tokens: number }>();
@@ -878,7 +878,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     ).bind(minuteUtc).first<{ reserved_requests: number }>();
     const neurons = Number(workersUsage?.reserved_neurons ?? 0);
     const aiCalls = Number(workersUsage?.request_count ?? 0);
-    const avgNeurons = aiCalls > 0 ? neurons / aiCalls : null;
+    const trackedNeurons = Number(workersUsage?.tracked_reserved_neurons ?? 0);
+    const avgNeurons = aiCalls > 0 ? trackedNeurons / aiCalls : null;
     const groqRequests = Number(groqUsage?.reserved_requests ?? 0);
     const groqTokens = Number(groqUsage?.reserved_tokens ?? 0);
     return json({
@@ -890,6 +891,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         paperclip_daily_ceiling_neurons: 8000,
         protected_account_reserve_neurons: 2000,
         reserved_neurons: neurons,
+        tracked_reserved_neurons: trackedNeurons,
+        historical_reservations_without_request_count_neurons: Math.max(0, neurons - trackedNeurons),
         remaining_paperclip_neurons: Math.max(0, 8000 - neurons),
         reserved_requests: aiCalls,
         average_reserved_neurons_per_request: avgNeurons,

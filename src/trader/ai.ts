@@ -115,17 +115,18 @@ async function reserveDailyNeuronBudget(db: D1Database, prompt: string): Promise
   try {
     const row = await db.prepare(
       `INSERT INTO xau_ai_usage_daily
-         (day_utc, reserved_neurons, request_count, total_prompt_chars, max_prompt_chars, updated_at)
-       VALUES (?, ?, 1, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         (day_utc, reserved_neurons, tracked_reserved_neurons, request_count, total_prompt_chars, max_prompt_chars, updated_at)
+       VALUES (?, ?, ?, 1, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
        ON CONFLICT(day_utc) DO UPDATE SET
          reserved_neurons = xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons,
+         tracked_reserved_neurons = xau_ai_usage_daily.tracked_reserved_neurons + excluded.tracked_reserved_neurons,
          request_count = xau_ai_usage_daily.request_count + 1,
          total_prompt_chars = xau_ai_usage_daily.total_prompt_chars + excluded.total_prompt_chars,
          max_prompt_chars = MAX(xau_ai_usage_daily.max_prompt_chars, excluded.max_prompt_chars),
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE xau_ai_usage_daily.reserved_neurons + excluded.reserved_neurons <= ?
        RETURNING reserved_neurons`
-    ).bind(dayUtc, reservation, prompt.length, prompt.length, DAILY_NEURON_BUDGET)
+    ).bind(dayUtc, reservation, reservation, prompt.length, prompt.length, DAILY_NEURON_BUDGET)
       .first<{ reserved_neurons: number }>();
     if (!row) throw new Error("workers_ai_daily_budget_exhausted");
   } catch (error) {
