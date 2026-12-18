@@ -297,7 +297,9 @@ export async function submitDemoXauPosition(
         settings.trade_mode !== "enabled" || !Number.isFinite(balance) || balance <= 0) {
       return { status: "BLOCKED_ACCOUNT", idempotencyKey };
     }
-    if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
+    // Existing DEMO positions do not block an independently approved strategy order.
+    // Still require a valid snapshot so account state is verified.
+    if (!positions) return { status: "BLOCKED_ACCOUNT", idempotencyKey, errorMessage: "positions_snapshot_unavailable" };
     const orderTypes = Array.isArray(conditions.order_types)
       ? conditions.order_types.filter((value): value is string => typeof value === "string").map(value => value.toLowerCase())
       : [];
