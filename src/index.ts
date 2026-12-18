@@ -871,8 +871,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       "SELECT reserved_neurons, tracked_reserved_neurons, request_count, total_prompt_chars, max_prompt_chars FROM xau_ai_usage_daily WHERE day_utc = ?"
     ).bind(dayUtc).first<{ reserved_neurons: number; tracked_reserved_neurons: number; request_count: number; total_prompt_chars: number; max_prompt_chars: number }>();
     const groqUsage = await env.DB.prepare(
-      "SELECT reserved_requests, reserved_tokens FROM xau_groq_usage_daily WHERE day_utc = ?"
-    ).bind(dayUtc).first<{ reserved_requests: number; reserved_tokens: number }>();
+      "SELECT reserved_requests, reserved_tokens, provider_limit_requests, provider_remaining_requests, provider_limit_tokens, provider_remaining_tokens, provider_reset_requests, provider_reset_tokens, provider_rate_limit_observed_at FROM xau_groq_usage_daily WHERE day_utc = ?"
+    ).bind(dayUtc).first<{
+      reserved_requests: number; reserved_tokens: number;
+      provider_limit_requests: number | null; provider_remaining_requests: number | null;
+      provider_limit_tokens: number | null; provider_remaining_tokens: number | null;
+      provider_reset_requests: string | null; provider_reset_tokens: string | null;
+      provider_rate_limit_observed_at: string | null;
+    }>();
     const groqMinute = await env.DB.prepare(
       "SELECT reserved_requests FROM xau_groq_usage_minute WHERE minute_utc = ?"
     ).bind(minuteUtc).first<{ reserved_requests: number }>();
@@ -899,7 +905,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         average_prompt_chars: aiCalls > 0 ? Number(workersUsage?.total_prompt_chars ?? 0) / aiCalls : null,
         max_prompt_chars: Number(workersUsage?.max_prompt_chars ?? 0),
         estimated_additional_requests_at_current_average: avgNeurons && avgNeurons > 0
-          ? Math.floor(Math.max(0, 8000 - neurons) / avgNeurons) : null
+          ? Math.floor(Math.max(0, 8000 - neurons) / avgNeurons) : null,
+        estimated_additional_requests_worst_case: Math.floor(Math.max(0, 8000 - neurons) / 118),
+        historical_request_count_unknown: aiCalls === 0 && neurons > 0
       },
       groq: {
         model: "openai/gpt-oss-20b",
@@ -911,7 +919,17 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         reserved_estimated_tokens: groqTokens,
         remaining_estimated_tokens: Math.max(0, 150000 - groqTokens),
         reserved_requests_this_minute: Number(groqMinute?.reserved_requests ?? 0),
-        remaining_requests_this_minute: Math.max(0, 8 - Number(groqMinute?.reserved_requests ?? 0))
+        remaining_requests_this_minute: Math.max(0, 8 - Number(groqMinute?.reserved_requests ?? 0)),
+        historical_usage_before_tracking_unknown: groqUsage === null,
+        provider_reported_limits: groqUsage?.provider_rate_limit_observed_at ? {
+          observed_at: groqUsage.provider_rate_limit_observed_at,
+          limit_requests: groqUsage.provider_limit_requests,
+          remaining_requests: groqUsage.provider_remaining_requests,
+          limit_tokens: groqUsage.provider_limit_tokens,
+          remaining_tokens: groqUsage.provider_remaining_tokens,
+          reset_requests: groqUsage.provider_reset_requests,
+          reset_tokens: groqUsage.provider_reset_tokens
+        } : null
       },
       accounting: "conservative_reservations_not_provider_billing"
     });
