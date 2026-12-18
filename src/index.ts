@@ -880,8 +880,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       provider_rate_limit_observed_at: string | null;
     }>();
     const groqMinute = await env.DB.prepare(
-      "SELECT reserved_requests FROM xau_groq_usage_minute WHERE minute_utc = ?"
-    ).bind(minuteUtc).first<{ reserved_requests: number }>();
+      "SELECT reserved_requests, reserved_tokens FROM xau_groq_usage_minute WHERE minute_utc = ?"
+    ).bind(minuteUtc).first<{ reserved_requests: number; reserved_tokens: number }>();
     const neurons = Number(workersUsage?.reserved_neurons ?? 0);
     const aiCalls = Number(workersUsage?.request_count ?? 0);
     const trackedNeurons = Number(workersUsage?.tracked_reserved_neurons ?? 0);
@@ -914,12 +914,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         daily_request_ceiling: 80,
         daily_estimated_token_ceiling: 150000,
         minute_request_ceiling: 8,
+        minute_estimated_token_ceiling: 6000,
         reserved_requests: groqRequests,
         remaining_daily_requests: Math.max(0, 80 - groqRequests),
         reserved_estimated_tokens: groqTokens,
         remaining_estimated_tokens: Math.max(0, 150000 - groqTokens),
         reserved_requests_this_minute: Number(groqMinute?.reserved_requests ?? 0),
         remaining_requests_this_minute: Math.max(0, 8 - Number(groqMinute?.reserved_requests ?? 0)),
+        reserved_estimated_tokens_this_minute: Number(groqMinute?.reserved_tokens ?? 0),
+        remaining_estimated_tokens_this_minute: Math.max(0, 6000 - Number(groqMinute?.reserved_tokens ?? 0)),
         historical_usage_before_tracking_unknown: groqUsage === null,
         provider_reported_limits: groqUsage?.provider_rate_limit_observed_at ? {
           observed_at: groqUsage.provider_rate_limit_observed_at,
