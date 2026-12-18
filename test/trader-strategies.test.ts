@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateXauStrategies, getXauStrategyIds, type StrategyCandidate } from "../src/trader/strategies";
+import { evaluateXauStrategies, getXauStrategyIds, rotateXauStrategyIds, type StrategyCandidate } from "../src/trader/strategies";
 import type { Candle } from "../src/trader/analysis";
 
 function candlesFromCloses(closes: number[], tickVolume = true): Candle[] {
@@ -59,4 +59,13 @@ describe("independent XAUUSD strategy modules", () => {
     expect(result).toHaveLength(4);
     expect(result.every(x => x.candidate === null)).toBe(true);
   });
+  it("rotates strategy priority evenly without dropping or duplicating a module", () => {
+    const ids = getXauStrategyIds();
+    expect(rotateXauStrategyIds(0)).toEqual(ids);
+    expect(rotateXauStrategyIds(1)).toEqual([...ids.slice(1), ...ids.slice(0, 1)]);
+    const allOrders = [0, 1, 2, 3].map(offset => rotateXauStrategyIds(offset));
+    expect(new Set(allOrders.flat()).size).toBe(4);
+    expect(allOrders.every(order => order.length === 4)).toBe(true);
+  });
+
 });

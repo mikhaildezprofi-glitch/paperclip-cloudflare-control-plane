@@ -298,11 +298,13 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(AI.run).toHaveBeenCalledTimes(2);
     expect(AI.run.mock.calls[1][0]).toBe("@cf/meta/llama-3.1-8b-instruct");
-    expect(bind).toHaveBeenCalledTimes(5);
-    expect(bind.mock.calls[1][1]).toBeGreaterThan(192);
-    expect(bind.mock.calls[2]).toHaveLength(1);
-    expect(bind.mock.calls[3]).toHaveLength(8);
-    expect(bind.mock.calls[4]).toHaveLength(6);
+    expect(bind).toHaveBeenCalledTimes(6);
+    expect(bind.mock.calls[1]).toHaveLength(1);
+    expect(bind.mock.calls[2][1]).toBeGreaterThan(192);
+    expect(bind.mock.calls[3]).toHaveLength(3);
+    expect(bind.mock.calls[3][2]).toBe(6000);
+    expect(bind.mock.calls[4]).toHaveLength(8);
+    expect(bind.mock.calls[5]).toHaveLength(6);
     expect(result.review.side).toBe("HOLD");
     expect(result.models.reviewer).toBe("@cf/meta/llama-3.1-8b-instruct");
     expect(result.consensus).toBe(false);

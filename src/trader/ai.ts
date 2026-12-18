@@ -201,9 +201,17 @@ async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string, model =
 }
 async function reserveDailyGroqBudget(db: D1Database, prompt: string): Promise<void> {
   // One character per token is deliberately conservative for mixed Russian/JSON prompts.
-  // Keep 20% request headroom and 25% token headroom below the published free-tier ceiling.
-  const estimatedTokens = prompt.length + 100 + 192; // Include the JSON-only suffix and bounded completion.
+  // Keep headroom below both the published summary limits and any lower account-specific limits.
+  const estimatedTokens = prompt.length + 100 + 192;
   const dayUtc = new Date().toISOString().slice(0, 10);
+  const providerLimits = await db.prepare(
+    "SELECT provider_limit_requests, provider_limit_tokens FROM xau_groq_usage_daily WHERE day_utc = ?"
+  ).bind(dayUtc).first<{ provider_limit_requests: number | null; provider_limit_tokens: number | null }>();
+  const providerRpd = Number(providerLimits?.provider_limit_requests ?? 100);
+  const providerTpm = Number(providerLimits?.provider_limit_tokens ?? 8000);
+  const dailyRequestCeiling = Math.min(80, Math.floor(providerRpd * 0.8));
+  const minuteTokenCeiling = Math.min(6000, Math.floor(providerTpm * 0.75));
+
   const daily = await db.prepare(
     `INSERT INTO xau_groq_usage_daily (day_utc, reserved_requests, reserved_tokens, updated_at)
      VALUES (?, 1, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -211,24 +219,26 @@ async function reserveDailyGroqBudget(db: D1Database, prompt: string): Promise<v
        reserved_requests = xau_groq_usage_daily.reserved_requests + 1,
        reserved_tokens = xau_groq_usage_daily.reserved_tokens + excluded.reserved_tokens,
        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE xau_groq_usage_daily.reserved_requests + 1 <= 80
+     WHERE xau_groq_usage_daily.reserved_requests + 1 <= ?
        AND xau_groq_usage_daily.reserved_tokens + excluded.reserved_tokens <= 150000
      RETURNING reserved_requests`
-  ).bind(dayUtc, estimatedTokens).first<{ reserved_requests: number }>();
+  ).bind(dayUtc, estimatedTokens, dailyRequestCeiling).first<{ reserved_requests: number }>();
   if (!daily) throw new Error("groq_daily_budget_exhausted");
+
   const minuteUtc = new Date().toISOString().slice(0, 16);
   const minute = await db.prepare(
-    `INSERT INTO xau_groq_usage_minute (minute_utc, reserved_requests, updated_at)
-     VALUES (?, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    `INSERT INTO xau_groq_usage_minute (minute_utc, reserved_requests, reserved_tokens, updated_at)
+     VALUES (?, 1, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
      ON CONFLICT(minute_utc) DO UPDATE SET
        reserved_requests = xau_groq_usage_minute.reserved_requests + 1,
+       reserved_tokens = xau_groq_usage_minute.reserved_tokens + excluded.reserved_tokens,
        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      WHERE xau_groq_usage_minute.reserved_requests + 1 <= 8
+       AND xau_groq_usage_minute.reserved_tokens + excluded.reserved_tokens <= ?
      RETURNING reserved_requests`
-  ).bind(minuteUtc).first<{ reserved_requests: number }>();
+  ).bind(minuteUtc, estimatedTokens, minuteTokenCeiling).first<{ reserved_requests: number }>();
   if (!minute) throw new Error("groq_minute_budget_exhausted");
 }
-
 async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Promise<string> {
   await reserveDailyGroqBudget(db, prompt);
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -297,9 +307,9 @@ async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string,
     return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    // Provider rate limits and our own conservative Groq budget both use the independent Cloudflare fallback.
-    if (!/^groq_http_429(?:_|$)/.test(reason) &&
-        reason !== "groq_daily_budget_exhausted" && reason !== "groq_minute_budget_exhausted") throw error;
+    // Only an unexpected provider 429 activates Cloudflare fallback.
+    // Local budget exhaustion is intentional and fails closed to preserve the daily neuron reserve.
+    if (!/^groq_http_429(?:_|$)/.test(reason)) throw error;
     // Reserve the fallback inference against the same hard daily free-neuron budget.
     await reserveDailyNeuronBudget(db, prompt);
     const content = await workersAiGenerate(ai, db, prompt, REVIEW_FALLBACK_MODEL);
