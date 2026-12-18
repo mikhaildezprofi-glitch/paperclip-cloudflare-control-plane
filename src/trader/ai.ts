@@ -102,7 +102,7 @@ function parseReview(value: Record<string, unknown>): AiReview {
 function estimateNeuronReservation(prompt: string): number {
   if (prompt.length > MAX_PROMPT_CHARS) throw new Error("workers_ai_prompt_too_large");
   // Reserve one token per character because the prompt mixes Russian prose, JSON keys, and numeric OHLC data.
-  const estimatedInputTokens = prompt.length;
+  const estimatedInputTokens = prompt.length + 160; // Include the fixed system instruction conservatively.
   return Math.ceil(
     (estimatedInputTokens * INPUT_NEURONS_PER_MILLION +
       MAX_COMPLETION_TOKENS * OUTPUT_NEURONS_PER_MILLION) / 1_000_000
@@ -201,7 +201,7 @@ async function workersAiGenerate(ai: Ai, db: D1Database, prompt: string, model =
 async function reserveDailyGroqBudget(db: D1Database, prompt: string): Promise<void> {
   // One character per token is deliberately conservative for mixed Russian/JSON prompts.
   // Keep 20% request headroom and 25% token headroom below the published free-tier ceiling.
-  const estimatedTokens = prompt.length + 192;
+  const estimatedTokens = prompt.length + 100 + 192; // Include the JSON-only suffix and bounded completion.
   const dayUtc = new Date().toISOString().slice(0, 10);
   const daily = await db.prepare(
     `INSERT INTO xau_groq_usage_daily (day_utc, reserved_requests, reserved_tokens, updated_at)
