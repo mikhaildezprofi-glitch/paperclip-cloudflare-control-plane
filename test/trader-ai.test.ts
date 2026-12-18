@@ -96,6 +96,54 @@ describe("Cloudflare Workers AI primary model", () => {
     expect(result.models.reviewer).toBe("skipped_non_actionable_candidate");
   });
 
+  it("reviews an RSI range-reversion candidate independently of H1/M15 EMA direction", async () => {
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4007, take_profit_price: 4010.5,
+      rationale: "RSI recovery", invalidation: "Close below range low"
+    };
+    const approvedReview = {
+      approved: true, side: "BUY", confidence: 0.82, rationale: "Range reversal confirmed"
+    };
+    const bearish: Candle[] = Array.from({ length: 80 }, (_, i) => ({
+      time: new Date(Date.UTC(2026, 11, 15, i)).toISOString(),
+      open: 4100 - i * 0.1, high: 4101 - i * 0.1,
+      low: 4099 - i * 0.1, close: 4100.5 - i * 0.1
+    }));
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
+    const { db } = makeDb();
+    const fetchMock = stubGroq(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(approvedReview) } }]
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const candidate = {
+      strategyId: "rsi_mean_reversion" as const,
+      side: "BUY" as const,
+      entryPrice: 4008.1,
+      stopLossPrice: 4007.1,
+      takeProfitPrice: 4010.6,
+      confidence: 0.72,
+      rationale: "RSI recross with ADX below 25",
+      candleTime: candles[candles.length - 1].time,
+      rewardRisk: 2.5
+    };
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles, { M15: bearish, H1: bearish }, candidate);
+
+    expect(result.idea).toMatchObject({
+      side: "BUY", entryPrice: 4008.1, stopLossPrice: 4007.1, takeProfitPrice: 4010.6
+    });
+    expect(result.timeframeAlignment).toMatchObject({
+      aligned: true, h1: "bearish", m15: "bearish", required: "range_regime_adx_below_25"
+    });
+    expect(result.consensus).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const prompt = AI.run.mock.calls[0][1].messages[1].content as string;
+    expect(prompt).toContain("ADX(14)<25");
+    expect(prompt).toContain("Не требуй совпадения EMA H1/M15");
+  });
+
   it("blocks a BUY signal when H1 and M15 do not both confirm bullish direction", async () => {
     const bullishIdea = {
       side: "BUY", confidence: 0.9, entry_price: 4008,

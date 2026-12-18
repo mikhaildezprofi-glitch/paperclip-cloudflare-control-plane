@@ -297,7 +297,9 @@ export async function submitDemoXauPosition(
         settings.trade_mode !== "enabled" || !Number.isFinite(balance) || balance <= 0) {
       return { status: "BLOCKED_ACCOUNT", idempotencyKey };
     }
-    if (!positions || positions.length !== 0) return { status: "BLOCKED_POSITION", idempotencyKey };
+    // Existing DEMO positions do not block an independently approved strategy order.
+    // Still require a valid snapshot so account state is verified.
+    if (!positions) return { status: "BLOCKED_ACCOUNT", idempotencyKey, errorMessage: "positions_snapshot_unavailable" };
     const orderTypes = Array.isArray(conditions.order_types)
       ? conditions.order_types.filter((value): value is string => typeof value === "string").map(value => value.toLowerCase())
       : [];
@@ -810,7 +812,7 @@ export async function handleExnessDemoReadiness(env: ExnessEnv): Promise<Respons
     if (settings.account_status !== "active") blockers.push("account_not_active");
     if (!Number.isFinite(balanceUsd) || balanceUsd <= 0 || !Number.isFinite(equityUsd)) blockers.push("account_state_invalid");
     if (!positionsValid) blockers.push("positions_schema_unrecognized");
-    if (openPositions !== 0) blockers.push("open_positions_present");
+    // Multiple simultaneous DEMO positions are permitted; each new trade is risk-checked independently.
     if (conditions.instrument !== "XAUUSD" || conditions.trade_mode !== "enabled") blockers.push("xauusd_not_tradable");
     if (![conditions.volume_min, conditions.volume_max, conditions.volume_step, conditions.contract_size].every(value => Number.isFinite(Number(value)) && Number(value) > 0)) blockers.push("xauusd_volume_rules_invalid");
     if (commissionValue.currency && commissionValue.currency !== "USD") blockers.push("commission_currency_not_usd");

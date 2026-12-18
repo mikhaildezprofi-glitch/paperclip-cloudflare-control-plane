@@ -3,6 +3,7 @@ import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import type { Candle } from "./trader/analysis";
 import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
+import { evaluateXauStrategies, getXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
 import {
   buildCoordinatorRunRequest,
   buildCoordinatorSummaryRequest,
@@ -446,7 +447,7 @@ async function reconcilePendingDemoOrders(env: Env): Promise<void> {
   }
 }
 
-async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<Response> {
+async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyId?: XauStrategyId): Promise<Response> {
     const timeframes = [
       { timeframe: "M5", count: 100, maxAgeMs: 10 * 60 * 1000 },
       { timeframe: "M15", count: 100, maxAgeMs: 20 * 60 * 1000 },
@@ -491,7 +492,9 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
           open: Number(source.open),
           high: Number(source.high),
           low: Number(source.low),
-          close: Number(source.close)
+          close: Number(source.close),
+          ...(Number.isFinite(Number(c.tick_volume ?? c.tickVolume ?? c.volume)) && Number(c.tick_volume ?? c.tickVolume ?? c.volume) > 0
+            ? { tickVolume: Number(c.tick_volume ?? c.tickVolume ?? c.volume) } : {})
         };
         if (Number.isFinite(Date.parse(candle.time)) &&
             [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
@@ -512,12 +515,37 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     }
     const normalized = normalizedByTimeframe.M5;
     const candleTime = normalized[normalized.length - 1].time;
-    const existing = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
-    if (existing) return json({ signal_id: existing.id, already_processed: true, status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
+    const strategyKey = strategyId ?? "legacy";
+    let strategyCandidate: StrategyCandidate | undefined;
+    if (strategyId) {
+      const state = await env.DB.prepare("SELECT enabled FROM xau_strategy_state WHERE strategy_id = ?")
+        .bind(strategyId).first<{ enabled: number }>();
+      if (!state || state.enabled !== 1) return json({ strategy_id: strategyId, status: "DISABLED", candidate: false }, 200);
+      const evaluation = evaluateXauStrategies(normalized).find(item => item.strategyId === strategyId);
+      strategyCandidate = evaluation?.candidate ?? undefined;
+      await env.DB.prepare(
+        "INSERT INTO xau_strategy_signal_log (id, strategy_id, candle_time, side, entry_price, stop_loss_price, take_profit_price, confidence, reward_risk, status, rationale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(strategy_id, candle_time) DO UPDATE SET side = excluded.side, entry_price = excluded.entry_price, stop_loss_price = excluded.stop_loss_price, take_profit_price = excluded.take_profit_price, confidence = excluded.confidence, reward_risk = excluded.reward_risk, status = CASE WHEN xau_strategy_signal_log.ai_signal_id IS NOT NULL THEN xau_strategy_signal_log.status ELSE excluded.status END, rationale = excluded.rationale"
+      ).bind(
+        makeId(), strategyId, candleTime, strategyCandidate?.side ?? "HOLD",
+        strategyCandidate?.entryPrice ?? null, strategyCandidate?.stopLossPrice ?? null,
+        strategyCandidate?.takeProfitPrice ?? null, strategyCandidate?.confidence ?? 0,
+        strategyCandidate?.rewardRisk ?? null, strategyCandidate ? "CANDIDATE_READY" : "NO_SETUP",
+        strategyCandidate?.rationale ?? evaluation?.reason ?? "no_setup"
+      ).run();
+      if (!strategyCandidate) return json({
+        strategy_id: strategyId, candle_time: candleTime, status: "NO_SETUP", candidate: false,
+        reason: evaluation?.reason ?? "no_setup", mode: "DEMO_AUTO"
+      }, 200);
+    }
+    const existing = await env.DB.prepare(
+      "SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? AND strategy_id = ? LIMIT 1"
+    ).bind(candleTime, strategyKey).first<{ id: string; status: string }>();
+    if (existing) return json({ signal_id: existing.id, strategy_id: strategyKey, already_processed: true,
+      status: existing.status, mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
     const analysis = await analyzeXauUsdWithAi(env, normalized, {
       M15: normalizedByTimeframe.M15,
       H1: normalizedByTimeframe.H1
-    });
+    }, strategyCandidate);
     const idea = analysis.idea;
     let riskAssessment: RiskAssessment | null = null;
     let storedEntry = idea.entryPrice;
@@ -572,7 +600,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
         riskAssessment = assessXauUsdRisk({
           balanceUsd, dailyNetPnlUsd, openPositions, side: idea.side, entryPrice, stopLossPrice,
           spreadPrice, maxSpreadPrice: 0.3, slippagePrice: 0.1, commissionPerLotUsd,
-          instrument: { volumeMin, volumeMax, volumeStep, contractSize }, preferredVolumeLots: 0.01
+          instrument: { volumeMin, volumeMax, volumeStep, contractSize }
         });
       }
       if (riskAssessment.allowed) {
@@ -585,9 +613,9 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
     const status = analysis.consensus && riskAssessment?.allowed ? "PAPER_PENDING" : "REJECTED";
     const id = makeId();
     const signalInsert = await env.DB.prepare(
-      "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT OR IGNORE INTO xau_ai_signals (id, timeframe, candle_time, strategy_id, side, confidence, entry_price, stop_loss_price, take_profit_price, primary_json, review_json, consensus, status) VALUES (?, 'M5', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
-      id, normalized[normalized.length - 1].time, storedIdea.side, storedIdea.confidence,
+      id, normalized[normalized.length - 1].time, strategyKey, storedIdea.side, storedIdea.confidence,
       storedIdea.entryPrice, storedIdea.stopLossPrice, storedIdea.takeProfitPrice,
       JSON.stringify({
         ...storedIdea,
@@ -602,7 +630,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
       JSON.stringify(analysis.review), analysis.consensus ? 1 : 0, status
     ).run();
     if ((signalInsert.meta.changes ?? 0) === 0) {
-      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? LIMIT 1").bind(candleTime).first<{ id: string; status: string }>();
+      const saved = await env.DB.prepare("SELECT id, status FROM xau_ai_signals WHERE timeframe = 'M5' AND candle_time = ? AND strategy_id = ? LIMIT 1").bind(candleTime, strategyKey).first<{ id: string; status: string }>();
       return json({ signal_id: saved?.id ?? null, already_processed: true, status: saved?.status ?? "UNKNOWN", mode: "PAPER_ONLY", order_execution_enabled: false }, 200);
     }
 
@@ -666,8 +694,17 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false): Promise<
         }
     }
 
+    if (strategyId) {
+      const strategyStatus = demoOrder?.status === "CONFIRMED" ? "DEMO_CONFIRMED" :
+        demoOrder?.status === "PENDING" ? "DEMO_PENDING" :
+        analysis.consensus && riskAssessment?.allowed ? "AI_APPROVED" : status;
+      await env.DB.prepare("UPDATE xau_strategy_signal_log SET ai_signal_id = ?, demo_order_id = (SELECT id FROM xau_demo_orders WHERE signal_id = ? LIMIT 1), status = ? WHERE strategy_id = ? AND candle_time = ?")
+        .bind(id, id, strategyStatus, strategyId, candleTime).run();
+    }
     return json({
       signal_id: id,
+      strategy_id: strategyKey,
+      strategy_candidate: strategyCandidate ?? null,
       mode: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true" ? "DEMO_AUTO" : "PAPER_ONLY",
       order_execution_enabled: allowDemoExecution && env.XAU_DEMO_TRADING_ENABLED === "true",
       consensus: analysis.consensus,
@@ -742,6 +779,25 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       latest_demo_order: latestDemoOrder ?? null,
       last_cycle: lastCycle ? JSON.parse(lastCycle) : null
     });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/trader/strategies") {
+    const result = await env.DB.prepare(
+      "SELECT st.strategy_id, st.enabled, COUNT(log.id) AS evaluated_candles, SUM(CASE WHEN log.status != 'NO_SETUP' THEN 1 ELSE 0 END) AS candidates, SUM(CASE WHEN log.status IN ('AI_APPROVED', 'DEMO_PENDING', 'DEMO_CONFIRMED') THEN 1 ELSE 0 END) AS ai_approved, SUM(CASE WHEN orders.status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders, SUM(CASE WHEN orders.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_orders, SUM(CASE WHEN log.outcome_r IS NOT NULL THEN 1 ELSE 0 END) AS closed_trades, AVG(log.outcome_r) AS average_r, SUM(log.net_pnl_usd) AS net_pnl_usd FROM xau_strategy_state st LEFT JOIN xau_strategy_signal_log log ON log.strategy_id = st.strategy_id LEFT JOIN xau_demo_orders orders ON orders.id = log.demo_order_id GROUP BY st.strategy_id, st.enabled ORDER BY st.strategy_id"
+    ).all();
+    return json({ strategies: result.results ?? [] });
+  }
+
+  if (request.method === "PATCH" && url.pathname.startsWith("/api/trader/strategies/")) {
+    const strategyId = url.pathname.slice("/api/trader/strategies/".length);
+    if (!getXauStrategyIds().includes(strategyId as XauStrategyId)) return json({ error: "unknown_strategy" }, 404);
+    const body = await readJson(request);
+    if (typeof body?.enabled !== "boolean") return json({ error: "enabled_boolean_required" }, 400);
+    const result = await env.DB.prepare(
+      "UPDATE xau_strategy_state SET enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE strategy_id = ?"
+    ).bind(body.enabled ? 1 : 0, strategyId).run();
+    if ((result.meta.changes ?? 0) !== 1) return json({ error: "strategy_state_not_found" }, 404);
+    return json({ strategy_id: strategyId, enabled: body.enabled });
   }
 
   if (!isAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
@@ -1235,14 +1291,21 @@ export default {
       ctx.waitUntil((async () => {
         try {
           await reconcilePendingDemoOrders(env);
-          const response = await handleXauAnalysis(env, true);
-          const result = await response.clone().json().catch(() => ({})) as Record<string, unknown>;
+          const strategyResults: Array<Record<string, unknown>> = [];
+          for (const strategyId of getXauStrategyIds()) {
+            try {
+              const response = await handleXauAnalysis(env, true, strategyId);
+              const result = await response.json().catch(() => ({})) as Record<string, unknown>;
+              strategyResults.push({ strategy_id: strategyId, http_status: response.status, ...result });
+            } catch (error) {
+              strategyResults.push({ strategy_id: strategyId, http_status: 500,
+                reason: error instanceof Error ? error.message.slice(0, 120) : "strategy_cycle_failed" });
+            }
+          }
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
             checked_at: new Date().toISOString(),
-            http_status: response.status,
-            reason: typeof result.error === "string" ? result.error : null,
-            signal_id: typeof result.signal_id === "string" ? result.signal_id : null,
-            signal_status: typeof result.status === "string" ? result.status : null
+            http_status: strategyResults.every(item => Number(item.http_status) < 500) ? 200 : 207,
+            strategies: strategyResults
           }), { expirationTtl: 86400 });
         } catch (error) {
           await env.CACHE.put("xau:paper:last-cycle", JSON.stringify({
