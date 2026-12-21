@@ -292,7 +292,20 @@ async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Pro
   return text;
 }
 
-async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string, prompt: string): Promise<{ content: string; model: string }> {
+async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string | undefined, prompt: string): Promise<{ content: string; model: string }> {
+  // A missing reviewer credential must not suppress the primary analysis.
+  // It still fails closed: an actionable idea receives an explicit rejection.
+  if (!apiKey?.trim()) {
+    return {
+      content: JSON.stringify({
+        approved: false,
+        side: "HOLD",
+        confidence: 0,
+        rationale: "Независимая проверка недоступна: GROQ_API_KEY не настроен. Сделка заблокирована."
+      }),
+      model: "groq_unavailable_missing_api_key"
+    };
+  }
   try {
     return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
   } catch (error) {
@@ -326,7 +339,7 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
   models: { primary: string; reviewer: string };
 }> {
   if (!env.AI) throw new Error("workers_ai_binding_missing");
-  if (!env.DB || !env.GROQ_API_KEY) throw new Error("ai_secrets_missing");
+  if (!env.DB) throw new Error("ai_database_binding_missing");
   if (candles.length < MIN_XAU_MARKET_CANDLES || higherTimeframes.M15.length < MIN_XAU_MARKET_CANDLES || higherTimeframes.H1.length < MIN_XAU_MARKET_CANDLES) {
     throw new Error("insufficient_multi_timeframe_history");
   }
