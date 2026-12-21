@@ -1,3 +1,5 @@
+export const MIN_XAU_MARKET_CANDLES = 50;
+
 export interface Candle {
   time: string;
   open: number;

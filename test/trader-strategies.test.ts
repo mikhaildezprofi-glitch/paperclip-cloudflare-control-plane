@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateXauStrategies, getXauStrategyIds, type StrategyCandidate } from "../src/trader/strategies";
-import type { Candle } from "../src/trader/analysis";
+import { MIN_XAU_MARKET_CANDLES, type Candle } from "../src/trader/analysis";
 
 function candlesFromCloses(closes: number[], tickVolume = true): Candle[] {
   return closes.map((close, i) => ({
@@ -14,6 +14,9 @@ function candlesFromCloses(closes: number[], tickVolume = true): Candle[] {
 }
 
 describe("independent XAUUSD strategy modules", () => {
+  it("uses one shared 50-candle minimum across market ingestion and strategies", () => {
+    expect(MIN_XAU_MARKET_CANDLES).toBe(50);
+  });
   it("registers all four strategies as separate modules", () => {
     expect(getXauStrategyIds()).toEqual([
       "keltner_squeeze", "donchian_breakout", "tick_vwap_breakout", "rsi_mean_reversion"

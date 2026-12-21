@@ -1,7 +1,7 @@
 import { getExnessOperationStatus, getExnessStrategyReconciliationData, handleExnessDemoReadiness, handleExnessMarketCandles, handleExnessReadOnlyStatus, submitDemoXauPosition } from "./exness";
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
-import type { Candle } from "./trader/analysis";
+import { MIN_XAU_MARKET_CANDLES, type Candle } from "./trader/analysis";
 import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import { evaluateXauStrategies, getXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
 import { calculateExnessPositionOutcome } from "./trader/outcomes";
@@ -545,7 +545,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         const cached = await env.CACHE.get(marketSnapshotKey);
         if (cached) {
           const parsed = JSON.parse(cached) as Record<string, unknown>;
-          if (["M5", "M15", "H1"].every(key => Array.isArray(parsed[key]) && (parsed[key] as unknown[]).length >= 50)) {
+          if (["M5", "M15", "H1"].every(key => Array.isArray(parsed[key]) && (parsed[key] as unknown[]).length >= MIN_XAU_MARKET_CANDLES)) {
             cachedMarketSnapshot = parsed as Record<"M5" | "M15" | "H1", Candle[]>;
           }
         }
@@ -568,7 +568,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         upstream_status: response.status
       }, 502);
       const market = await response.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
-      if (!Array.isArray(market.candles) || market.candles.length < 50) {
+      if (!Array.isArray(market.candles) || market.candles.length < MIN_XAU_MARKET_CANDLES) {
         return json({
           error: "insufficient_market_data",
           timeframe: config.timeframe,
@@ -601,10 +601,12 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         if (Number.isFinite(Date.parse(candle.time)) &&
             [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) normalized.push(candle);
       }
-      if (normalized.length < 60) return json({
-        error: "candle_schema_unrecognized",
-        timeframe: config.timeframe
-      }, 502);
+      if (normalized.length < MIN_XAU_MARKET_CANDLES) return json({
+        error: "insufficient_normalized_market_data",
+        timeframe: config.timeframe,
+        candle_count: normalized.length,
+        required_candle_count: MIN_XAU_MARKET_CANDLES
+      }, 409);
       const latestTime = Date.parse(normalized[normalized.length - 1].time);
       if (!Number.isFinite(latestTime) || Date.now() - latestTime > config.maxAgeMs || latestTime > Date.now() + 60_000) {
         return json({
