@@ -144,7 +144,7 @@ function makeCandidate(
 }
 
 function evaluateKeltner(c: Candle[]): StrategyCandidate | null {
-  if (c.length < 60) return null;
+  if (c.length < 50) return null;
   const closes = c.map(x => x.close);
   const last = c.at(-1)!;
   const previous = c.slice(-2, -1)[0];
@@ -167,7 +167,7 @@ function evaluateKeltner(c: Candle[]): StrategyCandidate | null {
 }
 
 function evaluateDonchian(c: Candle[]): StrategyCandidate | null {
-  if (c.length < 60) return null;
+  if (c.length < 50) return null;
   const atrNow = atr(c);
   if (atrNow === null) return null;
   const prior = c.slice(-21, -1);
@@ -180,7 +180,7 @@ function evaluateDonchian(c: Candle[]): StrategyCandidate | null {
 }
 
 function evaluateVwap(c: Candle[]): StrategyCandidate | null {
-  if (c.length < 60) return null;
+  if (c.length < 50) return null;
   const sample = c.slice(-48);
   if (sample.some(x => !Number.isFinite(x.tickVolume) || (x.tickVolume ?? 0) <= 0)) return null;
   const weighted = sample.reduce((sum, x) => sum + ((x.high + x.low + x.close) / 3) * x.tickVolume!, 0);
@@ -203,7 +203,7 @@ function evaluateVwap(c: Candle[]): StrategyCandidate | null {
 }
 
 function evaluateRsi(c: Candle[]): StrategyCandidate | null {
-  if (c.length < 60) return null;
+  if (c.length < 50) return null;
   const closes = c.map(x => x.close);
   const currentRsi = rsi(closes);
   const previousRsi = rsi(closes.slice(0, -1));
