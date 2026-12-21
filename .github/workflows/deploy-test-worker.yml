@@ -3,7 +3,7 @@ name: Deploy test Worker
 on:
   workflow_dispatch:
   push:
-    branches: ["main"]
+    branches: ["main", "feature/xau-closed-trade-pnl"]
     paths:
       - "src/**"
       - "migrations/**"
@@ -29,6 +29,8 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.24.0 --activate
       - run: pnpm install --no-frozen-lockfile
+      - name: Run typecheck and test suite
+        run: pnpm run check
       - name: Validate test-only deployment target
         run: node scripts/predeploy-check.mjs wrangler.test.jsonc
       - name: Apply D1 migrations and deploy test Worker
