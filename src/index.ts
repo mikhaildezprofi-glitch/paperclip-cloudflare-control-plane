@@ -2,6 +2,7 @@ import { getExnessOperationStatus, getExnessStrategyReconciliationData, handleEx
 import type { DemoXauOrderResult } from "./exness";
 import { analyzeXauUsdWithAi } from "./trader/ai";
 import { MIN_XAU_MARKET_CANDLES, type Candle } from "./trader/analysis";
+// Keep ingestion, cache validation, and strategy evaluation on the same minimum candle count.
 import { assessXauUsdRisk, isDemoPreflightReady, type RiskAssessment } from "./trader/risk";
 import { evaluateXauStrategies, getXauStrategyIds, type XauStrategyId, type StrategyCandidate } from "./trader/strategies";
 import { calculateExnessPositionOutcome } from "./trader/outcomes";
