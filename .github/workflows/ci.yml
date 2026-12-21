@@ -1,9 +1,9 @@
 name: CI
 on:
   push:
-    branches: ["feature/**"]
+    branches: ["feature/**", "fix/**"]
   pull_request:
-    branches: [main, feature/cloudflare-control-plane-foundation]
+    branches: [main, feature/cloudflare-control-plane-foundation, feature/xau-closed-trade-pnl]
 permissions:
   contents: read
 jobs:
