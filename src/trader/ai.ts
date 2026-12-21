@@ -1,4 +1,4 @@
-import { buildTechnicalSnapshot, type Candle } from "./analysis";
+import { buildTechnicalSnapshot, MIN_XAU_MARKET_CANDLES, type Candle } from "./analysis";
 import type { StrategyCandidate } from "./strategies";
 
 export interface AiTraderEnv {
@@ -327,13 +327,13 @@ export async function analyzeXauUsdWithAi(env: AiTraderEnv, candles: Candle[], h
 }> {
   if (!env.AI) throw new Error("workers_ai_binding_missing");
   if (!env.DB || !env.GROQ_API_KEY) throw new Error("ai_secrets_missing");
-  if (candles.length < 60 || higherTimeframes.M15.length < 60 || higherTimeframes.H1.length < 60) {
+  if (candles.length < MIN_XAU_MARKET_CANDLES || higherTimeframes.M15.length < MIN_XAU_MARKET_CANDLES || higherTimeframes.H1.length < MIN_XAU_MARKET_CANDLES) {
     throw new Error("insufficient_multi_timeframe_history");
   }
   const technical = buildTechnicalSnapshot(candles);
   const technicalM15 = buildTechnicalSnapshot(higherTimeframes.M15);
   const technicalH1 = buildTechnicalSnapshot(higherTimeframes.H1);
-  if ([technical, technicalM15, technicalH1].some(snapshot => snapshot.candleCount < 60 || snapshot.atr14 === null)) {
+  if ([technical, technicalM15, technicalH1].some(snapshot => snapshot.candleCount < MIN_XAU_MARKET_CANDLES || snapshot.atr14 === null)) {
     throw new Error("invalid_multi_timeframe_history");
   }
 

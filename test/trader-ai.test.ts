@@ -61,6 +61,35 @@ function stubGroq(response = new Response(JSON.stringify({
 }
 
 describe("Cloudflare Workers AI primary model", () => {
+
+  it("accepts the shared 50-candle minimum across M5, M15 and H1", async () => {
+    const fiftyCandles = candles.slice(0, 50);
+    const AI = makeAi();
+    const { db } = makeDb();
+    const fetchMock = stubGroq();
+    const candidate = {
+      strategyId: "donchian_breakout" as const,
+      side: "SELL" as const,
+      entryPrice: 4005,
+      stopLossPrice: 4010,
+      takeProfitPrice: 3997,
+      confidence: 0.72,
+      rationale: "Donchian breakdown",
+      candleTime: fiftyCandles[49].time,
+      rewardRisk: 1.6
+    };
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, fiftyCandles, { M15: fiftyCandles, H1: fiftyCandles }, candidate);
+
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(result.idea.side).toBe("HOLD");
+    expect(result.consensus).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+
   it("skips Groq when GLM-4.7-Flash returns HOLD", async () => {
     const AI = makeAi();
     const { db, bind } = makeDb();
