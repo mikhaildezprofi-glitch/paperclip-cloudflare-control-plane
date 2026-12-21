@@ -545,7 +545,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         const cached = await env.CACHE.get(marketSnapshotKey);
         if (cached) {
           const parsed = JSON.parse(cached) as Record<string, unknown>;
-          if (["M5", "M15", "H1"].every(key => Array.isArray(parsed[key]) && (parsed[key] as unknown[]).length >= 60)) {
+          if (["M5", "M15", "H1"].every(key => Array.isArray(parsed[key]) && (parsed[key] as unknown[]).length >= 50)) {
             cachedMarketSnapshot = parsed as Record<"M5" | "M15" | "H1", Candle[]>;
           }
         }
@@ -568,7 +568,7 @@ async function handleXauAnalysis(env: Env, allowDemoExecution = false, strategyI
         upstream_status: response.status
       }, 502);
       const market = await response.json() as { candles?: unknown[]; instrument?: string; timeframe?: string };
-      if (!Array.isArray(market.candles) || market.candles.length < 60) {
+      if (!Array.isArray(market.candles) || market.candles.length < 50) {
         return json({
           error: "insufficient_market_data",
           timeframe: config.timeframe,
