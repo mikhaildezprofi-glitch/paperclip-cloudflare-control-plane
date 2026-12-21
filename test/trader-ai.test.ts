@@ -435,4 +435,64 @@ describe("Cloudflare Workers AI primary model", () => {
   });
 
 
+  it("retries one transient Groq 503 and uses the Groq result when the retry succeeds", async () => {
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "Confirmed bullish setup", invalidation: "Close below support"
+    };
+    const approvedReview = {
+      approved: true, side: "BUY", confidence: 0.84, rationale: "Independent review passed"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("temporarily unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(approvedReview) } }]
+      }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { db } = makeDb();
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles, higherTimeframes);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(result.review).toMatchObject({ approved: true, side: "BUY", confidence: 0.84 });
+    expect(result.models.reviewer).toBe("openai/gpt-oss-20b");
+    expect(result.consensus).toBe(true);
+  });
+
+  it("uses the budgeted Cloudflare reviewer after two transient Groq 503 responses", async () => {
+    const bullishIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "Confirmed bullish setup", invalidation: "Close below support"
+    };
+    const approvedReview = {
+      approved: true, side: "BUY", confidence: 0.84, rationale: "Independent fallback review passed"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] });
+    AI.run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(bullishIdea) } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(approvedReview) } }] });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("temporarily unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response("still unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { db } = makeDb();
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db, GROQ_API_KEY: "test-groq-key"
+    }, candles, higherTimeframes);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(AI.run).toHaveBeenCalledTimes(2);
+    expect(AI.run.mock.calls[1][0]).toBe("@cf/meta/llama-3.1-8b-instruct");
+    expect(result.review).toMatchObject({ approved: true, side: "BUY", confidence: 0.84 });
+    expect(result.models.reviewer).toBe("@cf/meta/llama-3.1-8b-instruct");
+    expect(result.consensus).toBe(true);
+  });
+
+
 });
