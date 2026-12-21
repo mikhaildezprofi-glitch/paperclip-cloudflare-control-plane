@@ -29,6 +29,13 @@ describe("independent XAUUSD strategy modules", () => {
     expect(results.every(x => x.reason.length > 0)).toBe(true);
   });
 
+  it("evaluates the 50-candle history returned by the Exness market-data endpoint", () => {
+    const closes = Array.from({ length: 50 }, (_, i) => 2300 + Math.sin(i / 3) * 0.8);
+    const results = evaluateXauStrategies(candlesFromCloses(closes));
+    expect(results).toHaveLength(4);
+    expect(results.every(x => x.reason !== "insufficient_data")).toBe(true);
+  });
+
   it("does not fabricate tick VWAP when Exness candles lack tick volume", () => {
     const closes = Array.from({ length: 100 }, (_, i) => 2300 + Math.sin(i / 4));
     const result = evaluateXauStrategies(candlesFromCloses(closes, false))
