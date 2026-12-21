@@ -231,18 +231,26 @@ async function reserveDailyGroqBudget(db: D1Database, prompt: string): Promise<v
 
 async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Promise<string> {
   await reserveDailyGroqBudget(db, prompt);
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: "openai/gpt-oss-20b",
-      temperature: 0.1,
-      include_reasoning: false,
-      max_completion_tokens: 192,
-      messages: [{ role: "user", content: prompt + "\n\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
-    }),
-    signal: AbortSignal.timeout(25000)
-  });
+  let response: Response;
+  try {
+    response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b",
+        temperature: 0.1,
+        include_reasoning: false,
+        max_completion_tokens: 192,
+        messages: [{ role: "user", content: prompt + "\n\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
+      }),
+      // Keep the attempt bounded so a transient provider stall cannot consume the
+      // whole Worker invocation. A second attempt is separately quota-reserved.
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(/timeout|timed out|abort/i.test(message) ? "groq_timeout" : "groq_network_error");
+  }
   const rateLimitHeaders = {
     limitRequests: response.headers.get("x-ratelimit-limit-requests"),
     remainingRequests: response.headers.get("x-ratelimit-remaining-requests"),
@@ -308,12 +316,49 @@ async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string 
   }
   try {
     return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    // Provider rate limits and our own conservative Groq budget both use the independent Cloudflare fallback.
-    if (!/^groq_http_429(?:_|$)/.test(reason) &&
-        reason !== "groq_daily_budget_exhausted" && reason !== "groq_minute_budget_exhausted") throw error;
-    // Reserve the fallback inference against the same hard daily free-neuron budget.
+  } catch (firstError) {
+    const reason = firstError instanceof Error ? firstError.message : String(firstError);
+    const rateLimited = /^groq_http_429(?:_|$)/.test(reason) ||
+      reason === "groq_daily_budget_exhausted" || reason === "groq_minute_budget_exhausted";
+    const transient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\d\d)(?:_|$))/.test(reason);
+
+    // Retry only transient provider/network failures. Each attempt reserves its
+    // own request and token budget before it is sent. 401/403/404/400 are not
+    // retried because another identical request cannot repair credentials or schema.
+    if (transient) {
+      try {
+        return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
+      } catch (retryError) {
+        const retryReason = retryError instanceof Error ? retryError.message : String(retryError);
+        const retryTransient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\d\d)(?:_|$))/.test(retryReason);
+        const retryRateLimited = /^groq_http_429(?:_|$)/.test(retryReason) ||
+          retryReason === "groq_daily_budget_exhausted" || retryReason === "groq_minute_budget_exhausted";
+        if (!retryTransient && !retryRateLimited) throw retryError;
+        console.warn("groq_reviewer_fallback", JSON.stringify({
+          category: retryRateLimited ? "rate_limited" : "transient_provider_failure",
+          first_error: reason.slice(0, 120),
+          retry_error: retryReason.slice(0, 120),
+          fallback_model: REVIEW_FALLBACK_MODEL
+        }));
+      }
+    } else if (rateLimited) {
+      console.warn("groq_reviewer_fallback", JSON.stringify({
+        category: "rate_limited",
+        error: reason.slice(0, 120),
+        fallback_model: REVIEW_FALLBACK_MODEL
+      }));
+    } else {
+      console.error("groq_reviewer_unavailable", JSON.stringify({
+        category: /^groq_http_(?:401|403)/.test(reason) ? "authentication_or_permission" :
+          /^groq_http_404/.test(reason) ? "model_or_endpoint_not_found" :
+          /^groq_http_4/.test(reason) ? "request_rejected" : "unexpected_failure",
+        error: reason.slice(0, 120)
+      }));
+      throw firstError;
+    }
+
+    // The independent Cloudflare reviewer is used only for rate limits or
+    // temporary transport/provider outages, and consumes the shared free AI budget.
     await reserveDailyNeuronBudget(db, prompt);
     const content = await workersAiGenerate(ai, db, prompt, REVIEW_FALLBACK_MODEL);
     return { content, model: REVIEW_FALLBACK_MODEL };
