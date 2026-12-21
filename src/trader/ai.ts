@@ -241,7 +241,7 @@ async function groqGenerate(apiKey: string, prompt: string, db: D1Database): Pro
         temperature: 0.1,
         include_reasoning: false,
         max_completion_tokens: 192,
-        messages: [{ role: "user", content: prompt + "\\n\\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
+        messages: [{ role: "user", content: prompt + "\n\nВерни только один валидный JSON-объект без Markdown и текста вне JSON." }]
       }),
       // Keep the attempt bounded so a transient provider stall cannot consume the
       // whole Worker invocation. A second attempt is separately quota-reserved.
@@ -320,7 +320,7 @@ async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string 
     const reason = firstError instanceof Error ? firstError.message : String(firstError);
     const rateLimited = /^groq_http_429(?:_|$)/.test(reason) ||
       reason === "groq_daily_budget_exhausted" || reason === "groq_minute_budget_exhausted";
-    const transient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\\d\\d)(?:_|$))/.test(reason);
+    const transient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\d\d)(?:_|$))/.test(reason);
 
     // Retry only transient provider/network failures. Each attempt reserves its
     // own request and token budget before it is sent. 401/403/404/400 are not
@@ -330,7 +330,7 @@ async function independentReviewGenerate(ai: Ai, db: D1Database, apiKey: string 
         return { content: await groqGenerate(apiKey, prompt, db), model: "openai/gpt-oss-20b" };
       } catch (retryError) {
         const retryReason = retryError instanceof Error ? retryError.message : String(retryError);
-        const retryTransient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\\d\\d)(?:_|$))/.test(retryReason);
+        const retryTransient = /^(?:groq_timeout|groq_network_error|groq_http_(?:408|425|5\d\d)(?:_|$))/.test(retryReason);
         const retryRateLimited = /^groq_http_429(?:_|$)/.test(retryReason) ||
           retryReason === "groq_daily_budget_exhausted" || retryReason === "groq_minute_budget_exhausted";
         if (!retryTransient && !retryRateLimited) throw retryError;
