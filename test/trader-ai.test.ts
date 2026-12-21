@@ -90,6 +90,42 @@ describe("Cloudflare Workers AI primary model", () => {
   });
 
 
+  it("runs primary analysis without a Groq key but rejects actionable trades without independent review", async () => {
+    const actionableIdea = {
+      side: "BUY", confidence: 0.9, entry_price: 4008,
+      stop_loss_price: 4004, take_profit_price: 4016,
+      rationale: "Confirmed bullish setup", invalidation: "Close below support"
+    };
+    const AI = makeAi({ choices: [{ message: { content: JSON.stringify(actionableIdea) } }] });
+    const { db } = makeDb();
+    const candidate = {
+      strategyId: "donchian_breakout" as const,
+      side: "BUY" as const,
+      entryPrice: 4008,
+      stopLossPrice: 4004,
+      takeProfitPrice: 4016,
+      confidence: 0.72,
+      rationale: "Donchian breakout",
+      candleTime: candles[candles.length - 1].time,
+      rewardRisk: 2
+    };
+
+    const result = await analyzeXauUsdWithAi({
+      AI, DB: db
+    }, candles, higherTimeframes, candidate);
+
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(result.idea.side).toBe("BUY");
+    expect(result.review).toMatchObject({
+      approved: false,
+      side: "HOLD",
+      confidence: 0,
+      rationale: expect.stringContaining("GROQ_API_KEY")
+    });
+    expect(result.consensus).toBe(false);
+    expect(result.models.reviewer).toBe("groq_unavailable_missing_api_key");
+  });
+
   it("skips Groq when GLM-4.7-Flash returns HOLD", async () => {
     const AI = makeAi();
     const { db, bind } = makeDb();
